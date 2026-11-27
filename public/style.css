@@ -1725,6 +1725,26 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
   margin-bottom: 20px;
 }
 
+.stage-row {
+  display: grid;
+  grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+.stage-number { align-self: center; }
+
+.load-chart {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  color: var(--accent);
+  margin: 16px 0;
+  font-size: 12px;
+}
+
+.load-chart svg { width: 100%; height: 120px; border-bottom: 1px solid var(--line-strong); }
+@media (max-width: 600px) { .stage-row { grid-template-columns: 1fr 1fr; } .stage-row .stage-number, .stage-row button { grid-column: 1 / -1; } .stage-row button { justify-self: start; } }
+
 .mode-switch [aria-pressed=true] {
   color: var(--accent);
   border-color: var(--accent);

@@ -329,6 +329,9 @@
 
           <div class="card form-card">
             <h2>Perfil de carga</h2>
+            <p>Escolha um perfil rápido ou defina as etapas de subida, patamar e descida.</p>
+            <label>Configuração da carga<select id="load-mode"><option value="simple">Rampa e patamar</option><option value="stages">Etapas personalizadas</option></select></label>
+            <div id="simple-load">
             <p>A duração é o tempo no patamar, após a rampa de subida.</p>
             <div class="preset-bar" role="group" aria-label="Perfis rápidos de carga">
               <button type="button" class="button subtle preset-btn" data-preset="smoke" aria-pressed="false">Smoke (1 VU · 5s)</button>
@@ -340,6 +343,14 @@
               <label>Usuários virtuais<input name="vus" type="number" value="5" min="1" max="200" required><small>Entre 1 e 200 VUs.</small></label>
               <label>Duração (segundos)<input name="duration" type="number" value="30" min="1" max="3600" required></label>
               <label>Rampa de subida (segundos)<input name="ramp" type="number" value="5" min="0" max="600" required></label>
+            </div>
+            </div>
+            <div id="staged-load" hidden>
+              <p>O teste começa com 1 VU. Cada etapa faz a transição do nível anterior até os VUs informados, ao longo da duração escolhida.</p>
+              <div id="load-stages" class="stack"></div>
+              <button id="add-load-stage" type="button" class="button subtle">Adicionar etapa</button>
+              <p class="hint">Até 20 etapas, duração total de até 3600 s e máximo de 200 VUs. Uma etapa com 0 VUs permite a descida.</p>
+              <div id="load-chart" class="load-chart" aria-label="Prévia do perfil de carga"></div>
             </div>
             <div id="load-profile-summary" class="load-summary" aria-live="polite"></div>
           </div>
@@ -412,7 +423,7 @@
               <div class="wide">
                 <h3>Conteúdo do script</h3>
                 <p class="hint">Confira o código e as dependências antes de confiar nele. Apenas o arquivo importado é copiado.</p>
-                <label for="script-name">Nome do arquivo</label><input id="script-name" type="text" maxlength="120" value="novo-teste.js" spellcheck="false"><label for="script-source">Código JavaScript</label><textarea id="script-source" class="script-source script-editor" rows="18" spellcheck="false" placeholder="Escreva ou cole seu script k6 aqui"></textarea><p class="hint">Ao salvar, uma nova versão é criada. Não inclua segredos no código.</p><div class="actions"><button id="new-script" class="button subtle" type="button">Novo script</button><button id="save-script-source" class="button subtle" type="button">Salvar versão do script</button></div>
+                <label for="script-name">Nome do arquivo</label><input id="script-name" type="text" maxlength="120" value="novo-teste.js" spellcheck="false"><label for="script-source">Código JavaScript</label><textarea id="script-source" class="script-source script-editor" rows="18" spellcheck="false" placeholder="Escreva ou cole seu script k6 aqui"></textarea><p class="hint">Ao salvar, uma nova versão é criada. Não inclua segredos no código.</p><div class="actions"><button id="new-script" class="button subtle" type="button">Novo script</button><button id="save-script-source" class="button subtle" type="button">Salvar versão do script</button><button id="script-to-visual" class="button subtle" type="button">Criar teste visual</button></div><p class="hint">Disponível para scripts gerados pelo QA Pulse sem alterações incompatíveis. O código permanece no editor.</p>
               </div>
               <label>Sistema<select id="script-system" name="systemId"><option value="">Destino avulso</option></select></label>
               <label id="script-environment-label" hidden>Ambiente cadastrado<select id="script-environment" name="environmentId"></select></label>

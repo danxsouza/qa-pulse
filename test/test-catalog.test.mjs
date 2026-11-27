@@ -14,6 +14,16 @@ async function setup(t) {
   return { dir, base, post: (path, data) => fetch(base + path, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) };
 }
 const httpSettings = { url: 'http://localhost:1234/', environment: 'hml', production: false, method: 'GET', vus: 2, duration: 1, ramp: 0, p95: 500, errorPct: 1 };
+test('catálogo preserva as etapas da carga', async t => {
+  const { base, post } = await setup(t);
+  const stages = [{ duration: 10, target: 5 }, { duration: 20, target: 10 }, { duration: 5, target: 0 }];
+  const response = await post('/api/tests/save', { name: 'Etapas', kind: 'http', settings: { ...httpSettings, stages } });
+  assert.equal(response.status, 200);
+  const saved = await response.json();
+  assert.deepEqual(saved.settings.stages, stages);
+  const list = await (await fetch(`${base}/api/tests`)).json();
+  assert.deepEqual(list[0].settings.stages, stages);
+});
 test('catálogo valida, duplica, edita e não persiste dados sensíveis enviados', async t => {
   const { dir, base, post } = await setup(t);
   const response = await post('/api/tests/save', { name: 'Consulta', kind: 'http', settings: { ...httpSettings, token: 'segredo-falso', headers: [{ name: 'X-Key', value: 'chave-falsa' }], jsonBody: 'corpo-falso' } });

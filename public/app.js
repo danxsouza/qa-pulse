@@ -192,9 +192,59 @@ const loadPresets = {
   pico: { vus: 100, duration: 30, ramp: 5 }
 };
 
+function readStages() {
+  return [...$('#load-stages').querySelectorAll('.stage-row')].map(row => ({ duration: row.querySelector('.stage-duration').value, target: row.querySelector('.stage-target').value }));
+}
+function setLoadMode(mode) {
+  const staged = mode === 'stages';
+  $('#load-mode').value = staged ? 'stages' : 'simple';
+  $('#simple-load').hidden = staged;
+  $('#staged-load').hidden = !staged;
+  for (const input of $('#simple-load').querySelectorAll('input')) input.disabled = staged;
+  for (const input of $('#load-stages').querySelectorAll('input')) input.disabled = !staged;
+  syncPresetButtons();
+}
+function addLoadStage(stage = { duration: 30, target: 5 }) {
+  const list = $('#load-stages');
+  if (list.children.length >= 20) { $('#form-error').textContent = 'O limite é de 20 etapas.'; return; }
+  const row = document.createElement('div');
+  row.className = 'stage-row';
+  row.innerHTML = `<strong class="stage-number"></strong><label>Duração (segundos)<input class="stage-duration" type="number" min="1" max="3600" step="1" required value="${esc(stage.duration)}"></label><label>VUs ao final<input class="stage-target" type="number" min="0" max="200" step="1" required value="${esc(stage.target)}"></label><button type="button" class="button subtle">Remover etapa</button>`;
+  const renumber = () => [...list.children].forEach((item, index) => { item.querySelector('.stage-number').textContent = `Etapa ${index + 1}`; item.querySelector('button').setAttribute('aria-label', `Remover etapa ${index + 1}`); });
+  row.querySelector('button').addEventListener('click', () => { row.remove(); if (!list.children.length) addLoadStage(); renumber(); invalidatePreview(); });
+  list.append(row);
+  renumber();
+  row.querySelectorAll('input').forEach(input => { input.disabled = $('#load-mode').value !== 'stages'; });
+  invalidatePreview();
+}
+function restoreLoadProfile(config) {
+  $('#load-stages').replaceChildren();
+  if (Array.isArray(config.stages) && config.stages.length) {
+    for (const stage of config.stages) addLoadStage(stage);
+    setLoadMode('stages');
+  } else {
+    addLoadStage();
+    setLoadMode('simple');
+  }
+}
+$('#load-mode').addEventListener('change', () => { setLoadMode($('#load-mode').value); invalidatePreview(); });
+$('#add-load-stage').addEventListener('click', () => addLoadStage({ duration: 30, target: Number(readStages().at(-1)?.target) || 0 }));
+
 function updateLoadSummary() {
   const box = $('#load-profile-summary');
   if (!box) return;
+  if ($('#load-mode').value === 'stages') {
+    const stages = readStages();
+    const valid = stages.length && stages.every(s => s.duration !== '' && s.target !== '' && Number.isInteger(Number(s.duration)) && Number(s.duration) >= 1 && Number(s.duration) <= 3600 && Number.isInteger(Number(s.target)) && Number(s.target) >= 0 && Number(s.target) <= 200);
+    const total = stages.reduce((sum, s) => sum + Number(s.duration), 0), peak = Math.max(0, ...stages.map(s => Number(s.target)));
+    if (!valid || total > 3600 || !peak) { box.textContent = 'Informe etapas válidas: duração total até 3600 s e ao menos uma etapa com VUs.'; $('#load-chart').replaceChildren(); return; }
+    box.textContent = `Tempo total estimado: ${total} s · pico de ${peak} VUs · ${stages.length} etapa(s)`;
+    let time = 0;
+    const points = [`0,${(100 - 90 / peak).toFixed(2)}`];
+    for (const stage of stages) { time += Number(stage.duration); points.push(`${(time / total * 100).toFixed(2)},${(100 - Number(stage.target) / peak * 90).toFixed(2)}`); }
+    $('#load-chart').innerHTML = `<svg viewBox="0 0 100 110" preserveAspectRatio="none" role="img" aria-label="Perfil de ${total} segundos, com pico de ${peak} usuários virtuais"><polyline points="${points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg><span>0 s</span><span>${total} s</span>`;
+    return;
+  }
   const vus = Number(form.elements.vus.value);
   const duration = Number(form.elements.duration.value);
   const ramp = Number(form.elements.ramp.value);
@@ -210,13 +260,13 @@ function syncPresetButtons() {
   const vus = Number(form.elements.vus.value), duration = Number(form.elements.duration.value), ramp = Number(form.elements.ramp.value);
   document.querySelectorAll('.preset-btn').forEach(btn => {
     const preset = loadPresets[btn.dataset.preset];
-    const active = Boolean(preset && preset.vus === vus && preset.duration === duration && preset.ramp === ramp);
+    const active = Boolean($('#load-mode').value === 'simple' && preset && preset.vus === vus && preset.duration === duration && preset.ramp === ramp);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
   updateLoadSummary();
 }
 
-function invalidatePreview() { pendingRequest = null; previewBox.hidden = true; syncPresetButtons(); }
+function invalidatePreview() { pendingRequest = null; previewBox.hidden = true; $('#generated-script-preview').hidden = true; syncPresetButtons(); }
 form.addEventListener('input', invalidatePreview);
 form.addEventListener('change', invalidatePreview);
 
@@ -311,6 +361,7 @@ $('#add-header').addEventListener('click', () => addHeaderRow());
 form.addEventListener('submit', event => {
   event.preventDefault(); $('#form-error').textContent = '';
   const data = Object.fromEntries(new FormData(form));
+  if ($('#load-mode').value === 'stages') data.stages = readStages();
   data.production = form.elements.production.checked;
   if (loadedHttpTest) data.testId = loadedHttpTest.id;
   data.queryParams = [...document.querySelectorAll('#query-fields .query-row')].map(row => ({ name: row.querySelector('.query-name').value, value: row.querySelector('.query-value').value }));
@@ -324,12 +375,15 @@ form.addEventListener('submit', event => {
   const headerNames = data.headers.map(h => h.name.trim()).filter(Boolean);
   if (data.jsonBody?.trim() && !headerNames.some(n => n.toLowerCase() === 'content-type')) headerNames.push('Content-Type');
   const checksSummary = [data.expectedStatus ? `status ${data.expectedStatus}` : '', data.expectedBody?.trim() ? 'trecho no corpo' : ''].filter(Boolean);
-  $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${esc(data.vus)} VUs · ${esc(data.ramp)} s de rampa · ${esc(data.duration)} s no patamar</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%${checksSummary.length ? ` · verificações: ${esc(checksSummary.join(', '))}` : ''}</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Parâmetros de consulta</dt><dd>${queryNames.length ? `${queryNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
+  const load = data.stages ? data.stages.map((s, i) => `${i + 1}: ${esc(s.duration)} s → ${esc(s.target)} VUs`).join(' · ') : `${esc(data.vus)} VUs · ${esc(data.ramp)} s de rampa · ${esc(data.duration)} s no patamar`;
+  if (data.stages && (data.stages.reduce((sum, s) => sum + Number(s.duration), 0) > 3600 || !data.stages.some(s => Number(s.target) > 0))) { $('#form-error').textContent = 'A duração total deve ser de até 3600 s e ao menos uma etapa precisa ter VUs.'; pendingRequest = null; return; }
+  $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${load}</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%${checksSummary.length ? ` · verificações: ${esc(checksSummary.join(', '))}` : ''}</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Parâmetros de consulta</dt><dd>${queryNames.length ? `${queryNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
   previewBox.hidden = false; previewBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 });
 
 async function generateScript() {
   const data = Object.fromEntries(new FormData(form));
+  if ($('#load-mode').value === 'stages') data.stages = readStages();
   data.production = form.elements.production.checked;
   data.queryParams = [...document.querySelectorAll('#query-fields .query-row')].map(row => ({ name: row.querySelector('.query-name').value, value: row.querySelector('.query-value').value }));
   data.headers = [...document.querySelectorAll('#header-fields .header-row')].map(row => ({ name: row.querySelector('.header-name').value, value: row.querySelector('.header-value').value }));
@@ -1181,11 +1235,22 @@ function renderProgress(run) {
   if (run.config.mode === 'script') {
     return `<div class="run-progress"><div class="progress-head"><span><strong>Executando script k6</strong></span><span class="hint">${elapsedSec}s decorridos · ${esc(run.metrics.vus)} VU(s)</span></div><progress class="progress-bar"></progress></div>`;
   }
+  if (Array.isArray(run.config.stages) && run.config.stages.length) {
+    const stages = run.config.stages, total = stages.reduce((sum, stage) => sum + Number(stage.duration), 0);
+    let end = 0, index = stages.findIndex(stage => (end += Number(stage.duration)) > elapsedSec);
+    const phase = index < 0 ? 'Finalizando resumo do k6...' : `Etapa ${index + 1} de ${stages.length} · alvo ${stages[index].target} VUs`;
+    return `<div class="run-progress"><div class="progress-head"><span><strong>${esc(phase)}</strong></span><span class="hint">${elapsedSec}s / ${total}s</span></div><progress class="progress-bar" max="${total}" value="${Math.min(elapsedSec, total)}"></progress></div>`;
+  }
   const ramp = Number(run.config.ramp) || 0, duration = Number(run.config.duration) || 0;
   const totalSec = Math.max(1, ramp + duration);
   const phase = elapsedSec < ramp ? 'Rampa de subida' : elapsedSec < totalSec ? 'Patamar de carga' : 'Finalizando resumo do k6...';
   const clamped = Math.min(elapsedSec, totalSec);
   return `<div class="run-progress"><div class="progress-head"><span><strong>${esc(phase)}</strong></span><span class="hint">${elapsedSec}s / ${totalSec}s</span></div><progress class="progress-bar" max="${totalSec}" value="${clamped}"></progress></div>`;
+}
+
+function loadDescription(config) {
+  if (Array.isArray(config.stages) && config.stages.length) return `${config.stages.length} etapas · ${config.stages.reduce((sum, s) => sum + Number(s.duration), 0)} s · pico ${Math.max(...config.stages.map(s => Number(s.target)))} VUs`;
+  return `${config.vus ?? '—'} VUs · ${config.duration ?? '—'} s no patamar · rampa de ${config.ramp ?? '—'} s`;
 }
 
 function summary(run, { actions = true, collapsibleCharts = false } = {}) {
@@ -1238,7 +1303,7 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   const rpsSub = peakRps != null ? `Pico ${peakRps.toFixed(1)} req/s · ${run.config.vus ?? run.metrics.vus ?? '—'} VUs` : `${run.config.vus ?? run.metrics.vus ?? '—'} VUs`;
   const durSub = avgDur != null ? `Méd ${formatMs(avgDur, 0)}${medDur != null ? ` · Mediana ${formatMs(medDur, 0)}` : ''}` : 'Percentil 95';
 
-  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span class="metric-label-row">Requisições${helpTip('req_count')}</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span class="metric-label-row">Vazão HTTP${helpTip('rps')}</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span class="metric-label-row">Latência p95${helpTip('p95')}</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span class="metric-label-row">Erros HTTP${helpTip('errors')}</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span class="metric-label-row">Dados recebidos${helpTip('data_rx', { align: 'align-right' })}</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span class="metric-label-row">Dados enviados${helpTip('data_tx', { align: 'align-right' })}</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span class="metric-label-row">Requisições${helpTip('req_count')}</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span class="metric-label-row">Vazão HTTP${helpTip('rps')}</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span class="metric-label-row">Latência p95${helpTip('p95')}</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span class="metric-label-row">Erros HTTP${helpTip('errors')}</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span class="metric-label-row">Dados recebidos${helpTip('data_rx', { align: 'align-right' })}</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span class="metric-label-row">Dados enviados${helpTip('data_tx', { align: 'align-right' })}</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(loadDescription(run.config))}${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 
 function runSignature(run) {
@@ -1354,7 +1419,7 @@ function updateOverviewDashboard() {
     const meta = stabilityMeta[st.classification];
     const isScript = item.kind === 'script';
     const methodLabel = isScript ? 'SCRIPT' : String(item.settings.method || 'HTTP').toUpperCase();
-    const detail = isScript ? item.settings.scriptName : `${item.settings.vus} VUs · ${item.settings.duration} s`;
+    const detail = isScript ? item.settings.scriptName : loadDescription(item.settings);
     return `<article class="card quick-card"><div class="quick-card-head"><h3>${esc(item.name)}</h3><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><div class="quick-card-meta"><span class="method-badge ${methodBadgeClass(methodLabel, isScript)}">${esc(methodLabel)}</span><span>${esc(detail)}</span></div><div class="quick-card-foot"><span class="hint">${st.total ? `${st.total} execução(ões)` : 'Sem execuções'}</span><button type="button" class="button subtle" data-quick-prepare="${esc(item.id)}">Preparar</button></div></article>`;
   }).join('');
   quickContainer.querySelectorAll('[data-quick-prepare]').forEach(btn => {
@@ -1796,6 +1861,45 @@ $('#save-script-source').addEventListener('click', async () => {
   } catch (error) { $('#script-error').textContent = error.message; }
 });
 
+$('#script-to-visual').addEventListener('click', async () => {
+  const error = $('#script-error'); error.textContent = '';
+  try {
+    const profile = await api('/api/scripts/to-http', post({ source: $('#script-source').value }));
+    const variableRows = [...$('#script-vars').querySelectorAll('.header-row')];
+    const vars = variableRows.filter(row => row.querySelector('.var-name').value.trim().toUpperCase() === 'PULSE_REQUEST');
+    if (vars.length !== 1 || variableRows.length !== 1 || !vars[0].querySelector('.var-value').value) throw new Error('Para converter, informe somente a variável PULSE_REQUEST original com os dados da requisição.');
+    let request;
+    try { request = JSON.parse(vars[0].querySelector('.var-value').value); } catch { throw new Error('PULSE_REQUEST precisa conter os dados JSON originais da requisição.'); }
+    if (!request || Array.isArray(request) || typeof request !== 'object' || Object.keys(request).some(k => !['headers', 'body', 'query'].includes(k)) || !request.headers || Array.isArray(request.headers) || typeof request.headers !== 'object' || (request.body !== null && typeof request.body !== 'string') || (request.query !== undefined && typeof request.query !== 'string')) throw new Error('PULSE_REQUEST possui dados que o formulário não consegue representar.');
+    const entries = Object.entries(request.headers), auth = entries.filter(([key]) => key.toLowerCase() === 'authorization');
+    if (auth.length > 1 || (auth.length && (typeof auth[0][1] !== 'string' || !auth[0][1].startsWith('Bearer ')))) throw new Error('A autenticação do script não pode ser representada no formulário.');
+    const query = request.query || '', params = new URLSearchParams(query);
+    if (params.toString() !== query) throw new Error('Os parâmetros da requisição não podem ser convertidos sem alteração.');
+    const headers = entries.filter(([key]) => key.toLowerCase() !== 'authorization').map(([name, value]) => ({ name, value }));
+    const queryParams = [...params].map(([name, value]) => ({ name, value }));
+    const system = systems.find(s => s.id === scriptSystem.value), env = system?.environments.find(e => e.id === scriptEnv.value);
+    const target = env ? { url: env.url, environment: env.name, production: env.production } : { url: scriptForm.elements.url.value, environment: scriptForm.elements.environment.value, production: scriptForm.elements.production.checked };
+    const data = { ...profile, ...target, token: auth.length ? auth[0][1].slice(7) : '', jsonBody: request.body || '', headers, queryParams };
+    const verified = await api('/api/scripts/from-http', post(data));
+    const sameHeaders = obj => JSON.stringify(Object.entries(obj).sort(([a], [b]) => a.localeCompare(b)));
+    if (sameHeaders(verified.request.headers) !== sameHeaders(request.headers) || verified.request.body !== request.body || (verified.request.query || '') !== query) throw new Error('Os dados da requisição seriam alterados pela conversão.');
+    const confirmed = await confirmModal({ title: 'Criar teste visual?', message: 'A configuração visual atual será substituída. O script e seus dados permanecem no editor.', confirmText: 'Criar teste visual' });
+    if (!confirmed) return;
+    form.reset(); setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren();
+    systemSelect.value = ''; updateRunEnvironment();
+    form.elements.url.value = verified.target.url; form.elements.environment.value = verified.target.environment; form.elements.production.checked = verified.target.production; updateProduction();
+    for (const key of ['method', 'p95', 'errorPct', 'expectedStatus', 'expectedBody']) form.elements[key].value = profile[key];
+    updateBodyAvailability();
+    form.elements.token.value = data.token; form.elements.jsonBody.value = data.jsonBody;
+    for (const entry of queryParams) { addQueryRow(entry.name); $('#query-fields .query-row:last-child .query-value').value = entry.value; }
+    for (const entry of headers) { addHeaderRow(entry.name); $('#header-fields .header-row:last-child .header-value').value = entry.value; }
+    restoreLoadProfile(profile);
+    loadedHttpTest = null; updateTestContext('http'); invalidatePreview();
+    setCreationMode('visual');
+    notify('Teste visual criado a partir do script. Revise a configuração antes de executar.');
+  } catch (err) { error.textContent = err.message; }
+});
+
 function updateScriptProduction() {
   const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value);
   const production = scriptSystem.value ? env?.production : scriptForm.elements.production.checked;
@@ -1907,7 +2011,7 @@ function thresholdList(items) {
 function contextCard(run, name) {
   const c = run.config || {};
   const script = c.mode === 'script';
-  const config = script ? `Script: ${esc(c.scriptName || 'não registrado')}<br>SHA-256: ${esc(c.scriptHash || 'não registrado')}<br>Destino declarado: ${esc(c.url || 'não registrado')}` : `Método: ${esc(c.method || 'não registrado')}<br>Destino: ${esc(c.url || 'não registrado')}<br>Carga: ${esc(c.vus ?? '—')} VUs · ${esc(c.duration ?? '—')} s no patamar · ${esc(c.ramp ?? '—')} s de rampa<br>Limites configurados: p95 &lt; ${esc(c.p95 ?? '—')} ms · erros ≤ ${esc(c.errorPct ?? '—')}%`;
+  const config = script ? `Script: ${esc(c.scriptName || 'não registrado')}<br>SHA-256: ${esc(c.scriptHash || 'não registrado')}<br>Destino declarado: ${esc(c.url || 'não registrado')}` : `Método: ${esc(c.method || 'não registrado')}<br>Destino: ${esc(c.url || 'não registrado')}<br>Carga: ${esc(loadDescription(c))}<br>Limites configurados: p95 &lt; ${esc(c.p95 ?? '—')} ms · erros ≤ ${esc(c.errorPct ?? '—')}%`;
   return `<div class="card"><h2>${esc(name)}</h2><p class="detail-note">${esc(comparisonLabel(run))}</p><p class="detail-note">Sistema: ${esc(c.system || 'não registrado')}<br>Ambiente: ${esc(c.environment || 'não registrado')}<br>Produção: ${typeof c.production === 'boolean' ? (c.production ? 'Sim' : 'Não') : 'não registrado'}<br>${config}</p></div>`;
 }
 
@@ -1970,6 +2074,7 @@ function testSettings(formElement, kind) {
     vus: values.vus,
     duration: values.duration,
     ramp: values.ramp,
+    ...($('#load-mode').value === 'stages' ? { stages: readStages() } : {}),
     p95: values.p95,
     errorPct: values.errorPct,
     ...(values.expectedStatus ? { expectedStatus: values.expectedStatus } : {}),
@@ -2042,7 +2147,7 @@ function renderTests() {
     const keysInfo = rememberedSummary(item.settings);
     const isScript = item.kind === 'script';
     const methodLabel = isScript ? 'SCRIPT' : String(item.settings.method || 'HTTP').toUpperCase();
-    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><span class="method-badge ${methodBadgeClass(methodLabel, isScript)}">${esc(methodLabel)}</span><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${isScript ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p>${keysInfo ? `<p class="run-meta">${esc(keysInfo)}</p>` : ''}<p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button type="button" class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button type="button" class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button type="button" class="button subtle" data-test-edit="${index}">Editar</button><button type="button" class="button subtle" data-test-copy="${index}">Duplicar</button><button type="button" class="button subtle danger-subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
+    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><span class="method-badge ${methodBadgeClass(methodLabel, isScript)}">${esc(methodLabel)}</span><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${isScript ? `Script k6 · ${esc(item.settings.scriptName)}` : esc(loadDescription(item.settings))}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p>${keysInfo ? `<p class="run-meta">${esc(keysInfo)}</p>` : ''}<p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button type="button" class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button type="button" class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button type="button" class="button subtle" data-test-edit="${index}">Editar</button><button type="button" class="button subtle" data-test-copy="${index}">Duplicar</button><button type="button" class="button subtle danger-subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
   }).join('') : '<div class="card empty">Nenhum teste salvo. Configure um teste HTTP ou script e selecione Salvar no catálogo.</div>';
 
   for (const selector of ['prepare', 'testEdit']) list.querySelectorAll(`[data-${selector === 'prepare' ? 'prepare' : 'test-edit'}]`).forEach(button => button.addEventListener('click', () => prepareTest(savedTests[Number(button.dataset[selector])])));
@@ -2096,7 +2201,7 @@ async function prepareTest(item) {
     for (const key of ['method', 'vus', 'duration', 'ramp', 'p95', 'errorPct']) form.elements[key].value = config[key];
     form.elements.expectedStatus.value = config.expectedStatus ?? '';
     form.elements.expectedBody.value = config.expectedBody ?? '';
-    updateBodyAvailability(); syncPresetButtons(); loadedHttpTest = item; updateTestContext('http');
+    updateBodyAvailability(); restoreLoadProfile(config); syncPresetButtons(); loadedHttpTest = item; updateTestContext('http');
     applyRememberedHttpKeys(config);
     navigate('new');
   } else {
@@ -2156,7 +2261,7 @@ async function repeatRun(run) {
   for (const key of ['method', 'vus', 'duration', 'ramp', 'p95', 'errorPct']) if (c[key] != null) form.elements[key].value = c[key];
   form.elements.expectedStatus.value = c.expectedStatus ?? '';
   form.elements.expectedBody.value = c.expectedBody ?? '';
-  updateBodyAvailability(); syncPresetButtons();
+  updateBodyAvailability(); restoreLoadProfile(c); syncPresetButtons();
   loadedHttpTest = linked; updateTestContext('http');
   if (linked?.settings) applyRememberedHttpKeys(linked.settings);
   navigate('new');
@@ -2165,6 +2270,7 @@ async function repeatRun(run) {
 
 // Initialization
 updateThemeButton();
+restoreLoadProfile({});
 hydrateOverviewHelp();
 updateBodyAvailability();
 syncPresetButtons();
