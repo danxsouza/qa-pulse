@@ -931,6 +931,10 @@ textarea[name="jsonBody"] {
   margin-top: 18px;
 }
 
+.metrics.six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
 .metric {
   background: var(--card-subtle);
   border: 1px solid var(--line);
@@ -947,10 +951,223 @@ textarea[name="jsonBody"] {
 
 .metric strong {
   display: block;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   margin-top: 3px;
+}
+
+.metric .metric-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Run Tabs & Detailed Panels */
+.run-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 16px;
+  padding: 4px;
+  background: var(--card-subtle);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  width: fit-content;
+}
+
+.run-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.run-tab:hover {
+  color: var(--text);
+}
+
+.run-tab.active {
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.run-tabpanel {
+  margin-top: 14px;
+}
+
+/* Timing Waterfall Breakdown */
+.timing-breakdown {
+  background: var(--card-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.timing-breakdown-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.timing-breakdown-head strong {
+  font-size: 13px;
+}
+
+.timing-breakdown-head span {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.waterfall-bar {
+  width: 100%;
+  height: 14px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.waterfall-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.waterfall-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin-top: 12px;
+}
+
+.waterfall-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.waterfall-item-text {
+  min-width: 0;
+}
+
+.waterfall-item-text strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.waterfall-item-text span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.wf-blocked { fill: #f59e0b; background-color: #f59e0b; }
+.wf-connecting { fill: #0ea5e9; background-color: #0ea5e9; }
+.wf-tls { fill: #8b5cf6; background-color: #8b5cf6; }
+.wf-sending { fill: #ec4899; background-color: #ec4899; }
+.wf-waiting { fill: #2563eb; background-color: #2563eb; }
+.wf-receiving { fill: #10b981; background-color: #10b981; }
+
+html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
+
+/* Percentile & Transfer Bar Charts */
+.chart-bar {
+  fill: var(--accent);
+  opacity: 0.85;
+}
+
+.chart-bar-secondary {
+  fill: var(--muted);
+  opacity: 0.65;
+}
+
+.chart-danger .chart-bar {
+  fill: var(--danger);
+}
+
+.chart-bar-val {
+  fill: var(--text);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Summary Tables */
+.summary-tables-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.summary-table-card {
+  background: var(--card-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.summary-table-card h3 {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.k6-summary-wrap {
+  overflow-x: auto;
+}
+
+.k6-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+  min-width: 580px;
+}
+
+.k6-summary-table th,
+.k6-summary-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.k6-summary-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.k6-summary-table tbody tr:last-child th,
+.k6-summary-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.k6-metric-code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
 }
 
 .detail-note {
@@ -1642,6 +1859,12 @@ dialog label {
   .quick-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .metrics.six {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .waterfall-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .charts {
     grid-template-columns: 1fr;
   }
@@ -1690,13 +1913,15 @@ dialog label {
   .compare-context,
   .trend-charts,
   .history-toolbar,
-  .header-row {
+  .header-row,
+  .waterfall-legend {
     grid-template-columns: 1fr;
   }
   .wide {
     grid-column: auto;
   }
-  .metrics {
+  .metrics,
+  .metrics.six {
     grid-template-columns: repeat(2, 1fr);
   }
   .page-heading {

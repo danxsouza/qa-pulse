@@ -103,14 +103,41 @@ test('agrega pontos por segundo, propaga VUs e compacta séries longas', () => {
   recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.400Z', value: 1 } });
   recordPoint(run, { type: 'Point', metric: 'http_req_failed', data: { time: '2026-11-27T14:00:00.400Z', value: 1 } });
   recordPoint(run, { type: 'Point', metric: 'http_req_duration', data: { time: '2026-11-27T14:00:00.400Z', value: 120.4 } });
+  recordPoint(run, { type: 'Point', metric: 'http_req_waiting', data: { time: '2026-11-27T14:00:00.400Z', value: 110.2 } });
+  recordPoint(run, { type: 'Point', metric: 'http_req_tls_handshaking', data: { time: '2026-11-27T14:00:00.400Z', value: 15.5 } });
+  recordPoint(run, { type: 'Point', metric: 'iteration_duration', data: { time: '2026-11-27T14:00:00.400Z', value: 125.0 } });
+  recordPoint(run, { type: 'Point', metric: 'iterations', data: { time: '2026-11-27T14:00:00.400Z', value: 2 } });
+  recordPoint(run, { type: 'Point', metric: 'data_received', data: { time: '2026-11-27T14:00:00.400Z', value: 2048 } });
+  recordPoint(run, { type: 'Point', metric: 'data_sent', data: { time: '2026-11-27T14:00:00.400Z', value: 512 } });
   recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:02.100Z', value: 3 } });
   recordPoint(run, { type: 'Point', metric: 'http_req_duration', data: { time: '2026-11-27T14:00:02.100Z', value: 50.2 } });
 
   const series = buildSeries(run.buckets);
   assert.equal(series.length, 3);
-  assert.deepEqual(series[0], { t: 0, rps: 2, p95: 120.4, errorPct: 50, errors: 1, vus: 4 });
-  assert.deepEqual(series[1], { t: 1, rps: 0, p95: null, errorPct: 0, errors: 0, vus: 4 });
-  assert.deepEqual(series[2], { t: 2, rps: 3, p95: 50.2, errorPct: 0, errors: 0, vus: 4 });
+  assert.equal(series[0].t, 0);
+  assert.equal(series[0].rps, 2);
+  assert.equal(series[0].p95, 120.4);
+  assert.equal(series[0].avg, 120.4);
+  assert.equal(series[0].errorPct, 50);
+  assert.equal(series[0].errors, 1);
+  assert.equal(series[0].vus, 4);
+  assert.equal(series[0].waitingP95, 110.2);
+  assert.equal(series[0].tlsP95, 15.5);
+  assert.equal(series[0].iterP95, 125);
+  assert.equal(series[0].iterRate, 2);
+  assert.equal(series[0].rxRate, 2048);
+  assert.equal(series[0].txRate, 512);
+
+  assert.equal(series[1].t, 1);
+  assert.equal(series[1].rps, 0);
+  assert.equal(series[1].p95, null);
+  assert.equal(series[1].vus, 4);
+
+  assert.equal(series[2].t, 2);
+  assert.equal(series[2].rps, 3);
+  assert.equal(series[2].p95, 50.2);
+  assert.equal(series[2].errorPct, 0);
+  assert.equal(series[2].vus, 4);
 
   const longRun = { startedAt, metrics: { requests: 0, errors: 0, vus: 0 }, samples: [], buckets: new Map() };
   recordPoint(longRun, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.000Z', value: 1 } });

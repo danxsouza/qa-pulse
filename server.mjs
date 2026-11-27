@@ -99,6 +99,17 @@ async function history(outputDir = output) {
   const entries = await Promise.all(names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n)).map(async n => { try { return JSON.parse(await readFile(join(outputDir, n), 'utf8')); } catch { return null; } }));
   return entries.filter(Boolean).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
+const TREND_BUCKET_KEYS = {
+  http_req_duration: 'durations',
+  http_req_waiting: 'waiting',
+  http_req_blocked: 'blocked',
+  http_req_connecting: 'connecting',
+  http_req_tls_handshaking: 'tls',
+  http_req_sending: 'sending',
+  http_req_receiving: 'receiving',
+  iteration_duration: 'iterDurations'
+};
+
 export function recordPoint(run, event) {
   if (event?.type !== 'Point') return;
   const value = event.data?.value;
@@ -110,14 +121,25 @@ export function recordPoint(run, event) {
     if (value >= 1) run.checks[name].passes += 1; else run.checks[name].fails += 1;
     return;
   }
-  if (!['http_reqs', 'http_req_failed', 'vus', 'http_req_duration'].includes(event.metric)) return;
+  const trendKey = TREND_BUCKET_KEYS[event.metric];
+  if (!trendKey && !['http_reqs', 'http_req_failed', 'vus', 'vus_max', 'iterations', 'data_received', 'data_sent'].includes(event.metric)) return;
+  if (event.metric === 'vus_max') {
+    run.metrics.vusMax = Math.max(run.metrics.vusMax || 0, value);
+    return;
+  }
   const parsedTime = Date.parse(event.data?.time);
   const eventMs = Number.isFinite(parsedTime) ? parsedTime : Date.now();
   const startedMs = Date.parse(run.startedAt);
   const sec = Math.max(0, Math.floor((eventMs - (Number.isFinite(startedMs) ? startedMs : eventMs)) / 1000));
   if (!run.buckets) run.buckets = new Map();
   let bucket = run.buckets.get(sec);
-  if (!bucket) { bucket = { requests: 0, errors: 0, vus: null, durations: [] }; run.buckets.set(sec, bucket); }
+  if (!bucket) {
+    bucket = {
+      requests: 0, errors: 0, vus: null, iterations: 0, dataReceived: 0, dataSent: 0,
+      durations: [], waiting: [], blocked: [], connecting: [], tls: [], sending: [], receiving: [], iterDurations: []
+    };
+    run.buckets.set(sec, bucket);
+  }
   if (event.metric === 'http_reqs') {
     run.metrics.requests += value; bucket.requests += value;
     const tags = event.data?.tags;
@@ -129,12 +151,32 @@ export function recordPoint(run, event) {
   }
   else if (event.metric === 'http_req_failed') { run.metrics.errors += value; bucket.errors += value; }
   else if (event.metric === 'vus') { run.metrics.vus = value; bucket.vus = value; }
-  else if (event.metric === 'http_req_duration') {
-    run.samples.push(value);
-    if (run.samples.length > 10000) run.samples.shift();
-    if (bucket.durations.length < 2000) bucket.durations.push(value);
+  else if (event.metric === 'iterations') { run.metrics.iterations = (run.metrics.iterations || 0) + value; bucket.iterations += value; }
+  else if (event.metric === 'data_received') { run.metrics.dataReceived = (run.metrics.dataReceived || 0) + value; bucket.dataReceived += value; }
+  else if (event.metric === 'data_sent') { run.metrics.dataSent = (run.metrics.dataSent || 0) + value; bucket.dataSent += value; }
+  else if (trendKey) {
+    if (event.metric === 'http_req_duration') {
+      run.samples.push(value);
+      if (run.samples.length > 10000) run.samples.shift();
+    }
+    if (!bucket[trendKey]) bucket[trendKey] = [];
+    if (bucket[trendKey].length < 2000) bucket[trendKey].push(value);
   }
 }
+
+function statsOf(values, digits = 1) {
+  if (!values || !values.length) return { avg: null, p90: null, p95: null };
+  const sorted = [...values].sort((a, b) => a - b);
+  let sum = 0;
+  for (const v of sorted) sum += v;
+  const round = v => Number(v.toFixed(digits));
+  return {
+    avg: round(sum / sorted.length),
+    p90: round(sorted[Math.ceil(sorted.length * 0.90) - 1]),
+    p95: round(sorted[Math.ceil(sorted.length * 0.95) - 1])
+  };
+}
+
 export function buildSeries(buckets) {
   if (!buckets || !buckets.size) return [];
   const keys = [...buckets.keys()].sort((a, b) => a - b);
@@ -144,26 +186,84 @@ export function buildSeries(buckets) {
   for (let sec = 0; sec <= maxSec; sec += 1) {
     const bucket = buckets.get(sec);
     if (bucket?.vus != null) lastVus = bucket.vus;
-    slots.push({ t: sec, requests: bucket?.requests || 0, errors: bucket?.errors || 0, vus: lastVus, durations: bucket?.durations || [] });
+    slots.push({
+      t: sec,
+      requests: bucket?.requests || 0,
+      errors: bucket?.errors || 0,
+      vus: lastVus,
+      iterations: bucket?.iterations || 0,
+      dataReceived: bucket?.dataReceived || 0,
+      dataSent: bucket?.dataSent || 0,
+      durations: bucket?.durations || [],
+      waiting: bucket?.waiting || [],
+      blocked: bucket?.blocked || [],
+      connecting: bucket?.connecting || [],
+      tls: bucket?.tls || [],
+      sending: bucket?.sending || [],
+      receiving: bucket?.receiving || [],
+      iterDurations: bucket?.iterDurations || []
+    });
   }
   const step = slots.length > 120 ? Math.ceil(slots.length / 120) : 1;
   const series = [];
   for (let i = 0; i < slots.length; i += step) {
     const group = slots.slice(i, i + step);
     const span = group.length;
-    let totalReqs = 0, totalErrors = 0, vus = 0;
-    const durations = [];
+    let totalReqs = 0, totalErrors = 0, totalIters = 0, totalRx = 0, totalTx = 0, vus = 0;
+    const durations = [], waiting = [], blocked = [], connecting = [], tls = [], sending = [], receiving = [], iterDurations = [];
     for (const slot of group) {
       totalReqs += slot.requests;
       totalErrors += slot.errors;
+      totalIters += slot.iterations;
+      totalRx += slot.dataReceived;
+      totalTx += slot.dataSent;
       if (slot.vus > vus) vus = slot.vus;
-      for (const duration of slot.durations) durations.push(duration);
+      durations.push(...slot.durations);
+      waiting.push(...slot.waiting);
+      blocked.push(...slot.blocked);
+      connecting.push(...slot.connecting);
+      tls.push(...slot.tls);
+      sending.push(...slot.sending);
+      receiving.push(...slot.receiving);
+      iterDurations.push(...slot.iterDurations);
     }
-    durations.sort((a, b) => a - b);
-    const p95 = durations.length ? Number(durations[Math.ceil(durations.length * 0.95) - 1].toFixed(1)) : null;
+    const dur = statsOf(durations, 1);
+    const wait = statsOf(waiting, 2);
+    const blk = statsOf(blocked, 2);
+    const conn = statsOf(connecting, 2);
+    const tlsStats = statsOf(tls, 2);
+    const send = statsOf(sending, 2);
+    const recv = statsOf(receiving, 2);
+    const iter = statsOf(iterDurations, 1);
     const rps = Number((totalReqs / span).toFixed(2));
     const errorPct = totalReqs ? Number(((totalErrors / totalReqs) * 100).toFixed(2)) : 0;
-    series.push({ t: group[group.length - 1].t, rps, p95, errorPct, errors: totalErrors, vus });
+    series.push({
+      t: group[group.length - 1].t,
+      rps,
+      p95: dur.p95,
+      p90: dur.p90,
+      avg: dur.avg,
+      errorPct,
+      errors: totalErrors,
+      vus,
+      waitingP95: wait.p95,
+      waitingAvg: wait.avg,
+      blockedP95: blk.p95,
+      blockedAvg: blk.avg,
+      connectingP95: conn.p95,
+      connectingAvg: conn.avg,
+      tlsP95: tlsStats.p95,
+      tlsAvg: tlsStats.avg,
+      sendingP95: send.p95,
+      sendingAvg: send.avg,
+      receivingP95: recv.p95,
+      receivingAvg: recv.avg,
+      iterP95: iter.p95,
+      iterAvg: iter.avg,
+      iterRate: Number((totalIters / span).toFixed(2)),
+      rxRate: Number((totalRx / span).toFixed(1)),
+      txRate: Number((totalTx / span).toFixed(1))
+    });
   }
   return series;
 }
@@ -171,7 +271,15 @@ function publicRun(run) {
   if (!run) return null;
   const { child, samples, buckets, ...data } = run;
   const sorted = [...samples].sort((a, b) => a - b);
-  const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
+  const elapsedSec = Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1);
+  const metrics = {
+    ...data.metrics,
+    p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null,
+    rps: data.metrics.requests / elapsedSec,
+    iterRate: (data.metrics.iterations || 0) / elapsedSec,
+    rxRate: (data.metrics.dataReceived || 0) / elapsedSec,
+    txRate: (data.metrics.dataSent || 0) / elapsedSec
+  };
   return { ...data, statusCounts: data.statusCounts || {}, checks: data.checks || {}, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
 }
 async function start(config, request, { source, variables, outputDir = output } = {}) {
@@ -185,7 +293,7 @@ async function start(config, request, { source, variables, outputDir = output } 
   const summaryPath = join(outputDir, `${id}.summary.tmp`);
   const reportPath = join(outputDir, `${id}.k6.html`);
   await writeFile(scriptPath, source ?? scriptFor(config), { mode: 0o600 });
-  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, statusCounts: Object.create(null), checks: Object.create(null), summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
+  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, vusMax: 0, iterations: 0, dataReceived: 0, dataSent: 0, p95: null, rps: 0 }, statusCounts: Object.create(null), checks: Object.create(null), summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
   active = run;
   const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], {
     stdio: ['ignore', 'pipe', 'ignore'],
