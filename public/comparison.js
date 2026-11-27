@@ -51,3 +51,40 @@ export function compareRuns(base, current) {
   for (const name of Object.keys(left)) result[name] = { base: left[name], current: right[name], delta: difference(left[name], right[name]), percent: percent(left[name], right[name]) };
   return { metrics: result, warnings, thresholds: { base: thresholdsOf(base), current: thresholdsOf(current) } };
 }
+export function analyzeStability(runs = []) {
+  const list = Array.isArray(runs) ? runs : [];
+  const total = list.length;
+  const passed = list.filter(r => r?.status === 'concluído').length;
+  const exceeded = list.filter(r => r?.status === 'limites excedidos').length;
+  const failed = list.filter(r => r?.status === 'falhou' || r?.status === 'interrompido').length;
+  const recentWindow = [...list].sort((a, b) => Date.parse(a?.startedAt || 0) - Date.parse(b?.startedAt || 0)).slice(-10);
+  const points = recentWindow
+    .filter(r => r?.status === 'concluído' || r?.status === 'limites excedidos')
+    .map(r => {
+      const m = metricsOf(r);
+      const reqs = r?.metrics?.requests;
+      return {
+        id: r.id,
+        startedAt: r.startedAt,
+        status: r.status,
+        p95: m.p95 ?? finite(r?.metrics?.p95),
+        rps: m.rps ?? finite(r?.metrics?.rps),
+        errorPct: m.errorPct ?? (reqs ? (r.metrics.errors / reqs) * 100 : null)
+      };
+    });
+  const withP95 = points.filter(p => p.p95 != null);
+  const latest = withP95[withP95.length - 1] ?? null;
+  const previous = withP95.length >= 2 ? withP95[withP95.length - 2] : null;
+  const p95DeltaPct = percent(previous?.p95 ?? null, latest?.p95 ?? null);
+  let classification = 'dados insuficientes';
+  if (withP95.length >= 2) {
+    if (latest.status === 'limites excedidos' || (previous.p95 > 0 && ((latest.p95 - previous.p95) / previous.p95) > 0.2) || ((latest.errorPct ?? 0) - (previous.errorPct ?? 0) > 1)) {
+      classification = 'regressão';
+    } else if (recentWindow.some(r => r?.status === 'concluído') && recentWindow.some(r => r?.status === 'limites excedidos' || r?.status === 'falhou')) {
+      classification = 'instável';
+    } else {
+      classification = 'estável';
+    }
+  }
+  return { total, passed, exceeded, failed, classification, p95DeltaPct, points };
+}

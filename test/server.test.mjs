@@ -143,3 +143,29 @@ test('serve relatório HTML do k6 em sandbox e retorna 404 quando ausente', asyn
   const missingRes = await fetch(`${url}/api/runs/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/k6-report`);
   assert.equal(missingRes.status, 404);
 });
+test('valida queryParams, verificações opcionais e diagnostica status e checks', () => {
+  const req = validateRequest({ queryParams: [{ name: 'status', value: 'ativo' }, { name: 'pagina', value: '2' }] }, 'GET');
+  assert.equal(req.query, 'status=ativo&pagina=2');
+  assert.throws(() => validateRequest({ queryParams: [{ name: 'inv@lido', value: '1' }] }, 'GET'));
+  assert.throws(() => validateRequest({ queryParams: [{ name: 'ok', value: 'a\nb' }] }, 'GET'));
+
+  const cfg = validate({ ...valid, expectedStatus: 201, expectedBody: '"ok":true' });
+  assert.equal(cfg.expectedStatus, 201);
+  assert.equal(cfg.expectedBody, '"ok":true');
+  assert.throws(() => validate({ ...valid, expectedStatus: 999 }));
+  assert.throws(() => validate({ ...valid, expectedBody: 'x'.repeat(201) }));
+
+  const script = scriptFor(cfg);
+  assert.match(script, /import \{ check \} from 'k6'/);
+  assert.match(script, /r\.status === 201/);
+  assert.match(script, /request\.query \?/);
+
+  const run = { startedAt: '2026-11-27T14:00:00.000Z', metrics: { requests: 0, errors: 0, vus: 0 }, statusCounts: {}, checks: {}, samples: [], buckets: new Map() };
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.100Z', value: 1, tags: { status: '200' } } });
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.200Z', value: 1, tags: { status: '429' } } });
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.300Z', value: 1, tags: { status: '0', error: 'timeout' } } });
+  recordPoint(run, { type: 'Point', metric: 'checks', data: { value: 1, tags: { check: 'status HTTP esperado' } } });
+  recordPoint(run, { type: 'Point', metric: 'checks', data: { value: 0, tags: { check: 'status HTTP esperado' } } });
+  assert.deepEqual(run.statusCounts, { '200': 1, '429': 1, erro_rede: 1 });
+  assert.deepEqual(run.checks, { 'status HTTP esperado': { passes: 1, fails: 1 } });
+});

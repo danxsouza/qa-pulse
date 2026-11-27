@@ -34,7 +34,12 @@ export function validate(input) {
   if (!environment || environment.length > 80) throw new Error('Informe o ambiente (até 80 caracteres).');
   if (input.production !== true && input.production !== false) throw new Error('Informe se o ambiente é de produção.');
   if (input.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
-  return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100) };
+  const hasStatus = input.expectedStatus !== undefined && input.expectedStatus !== null && String(input.expectedStatus).trim() !== '';
+  const expectedStatus = hasStatus ? number('expectedStatus', 100, 599) : null;
+  const rawExpectedBody = input.expectedBody == null ? '' : String(input.expectedBody);
+  if (rawExpectedBody.trim() && rawExpectedBody.length > 200) throw new Error('Trecho esperado no corpo deve ter até 200 caracteres.');
+  const expectedBody = rawExpectedBody.trim() ? rawExpectedBody : '';
+  return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100), ...(expectedStatus ? { expectedStatus } : {}), ...(expectedBody ? { expectedBody } : {}) };
 }
 
 export function validateRequest(input, method) {
@@ -51,6 +56,17 @@ export function validateRequest(input, method) {
     if (value.length > 4096 || /[\r\n\x00-\x1f\x7f]/.test(value)) throw new Error('Valor de cabeçalho inválido.');
     seen.add(lower); headers[name] = value;
   }
+  const queryEntries = input.queryParams ?? [];
+  if (!Array.isArray(queryEntries) || queryEntries.length > 20) throw new Error('Informe no máximo 20 parâmetros de consulta.');
+  const searchParams = new URLSearchParams();
+  for (const entry of queryEntries) {
+    if (!entry || typeof entry.name !== 'string' || typeof entry.value !== 'string') throw new Error('Parâmetro de consulta inválido.');
+    const name = entry.name.trim();
+    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('Nome de parâmetro de consulta inválido.');
+    if (entry.value.length > 2048 || /[\r\n\x00-\x1f\x7f]/.test(entry.value)) throw new Error('Valor de parâmetro de consulta inválido.');
+    searchParams.append(name, entry.value);
+  }
+  const query = searchParams.toString();
   const jsonBody = input.jsonBody || '';
   if (typeof jsonBody !== 'string' || jsonBody.length > 12000) throw new Error('Corpo JSON inválido ou muito grande.');
   if (jsonBody.trim()) {
@@ -61,11 +77,17 @@ export function validateRequest(input, method) {
     if (!contentType) headers['Content-Type'] = 'application/json';
   }
   if (token) headers.Authorization = `Bearer ${token}`;
-  return { headers, body: jsonBody.trim() ? jsonBody : null };
+  return { headers, body: jsonBody.trim() ? jsonBody : null, ...(query ? { query } : {}) };
 }
 
 export function scriptFor(c) {
-  return `import http from 'k6/http';\nexport const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nconst request = JSON.parse(__ENV.QA_PULSE_REQUEST || '{}');\nexport default function () { http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}, request.body, { headers: request.headers, redirects: 0 }); }\n`;
+  const checks = [];
+  if (c.expectedStatus) checks.push(`"status HTTP esperado": r => r.status === ${c.expectedStatus}`);
+  if (c.expectedBody) checks.push(`"corpo contém trecho esperado": r => typeof r.body === "string" && r.body.includes(${JSON.stringify(c.expectedBody)})`);
+  const call = `request.query ? http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)} + "?" + request.query, request.body, { headers: request.headers, redirects: 0 }) : http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}, request.body, { headers: request.headers, redirects: 0 })`;
+  const imports = checks.length ? `import http from 'k6/http';\nimport { check } from 'k6';\n` : `import http from 'k6/http';\n`;
+  const exec = checks.length ? `const res = ${call}; check(res, { ${checks.join(', ')} });` : `${call};`;
+  return `${imports}export const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nconst request = JSON.parse(__ENV.QA_PULSE_REQUEST || '{}');\nexport default function () { ${exec} }\n`;
 }
 function k6Status() {
   const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
@@ -81,6 +103,13 @@ export function recordPoint(run, event) {
   if (event?.type !== 'Point') return;
   const value = event.data?.value;
   if (!Number.isFinite(value)) return;
+  if (event.metric === 'checks') {
+    const name = String(event.data?.tags?.check || 'verificação');
+    if (!run.checks) run.checks = Object.create(null);
+    if (!run.checks[name]) run.checks[name] = { passes: 0, fails: 0 };
+    if (value >= 1) run.checks[name].passes += 1; else run.checks[name].fails += 1;
+    return;
+  }
   if (!['http_reqs', 'http_req_failed', 'vus', 'http_req_duration'].includes(event.metric)) return;
   const parsedTime = Date.parse(event.data?.time);
   const eventMs = Number.isFinite(parsedTime) ? parsedTime : Date.now();
@@ -89,7 +118,15 @@ export function recordPoint(run, event) {
   if (!run.buckets) run.buckets = new Map();
   let bucket = run.buckets.get(sec);
   if (!bucket) { bucket = { requests: 0, errors: 0, vus: null, durations: [] }; run.buckets.set(sec, bucket); }
-  if (event.metric === 'http_reqs') { run.metrics.requests += value; bucket.requests += value; }
+  if (event.metric === 'http_reqs') {
+    run.metrics.requests += value; bucket.requests += value;
+    const tags = event.data?.tags;
+    if (tags && ('status' in tags || 'error' in tags || 'error_code' in tags)) {
+      if (!run.statusCounts) run.statusCounts = Object.create(null);
+      const statusKey = tags.status && tags.status !== '0' ? String(tags.status) : 'erro_rede';
+      run.statusCounts[statusKey] = (run.statusCounts[statusKey] || 0) + value;
+    }
+  }
   else if (event.metric === 'http_req_failed') { run.metrics.errors += value; bucket.errors += value; }
   else if (event.metric === 'vus') { run.metrics.vus = value; bucket.vus = value; }
   else if (event.metric === 'http_req_duration') {
@@ -135,7 +172,7 @@ function publicRun(run) {
   const { child, samples, buckets, ...data } = run;
   const sorted = [...samples].sort((a, b) => a - b);
   const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
-  return { ...data, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
+  return { ...data, statusCounts: data.statusCounts || {}, checks: data.checks || {}, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
 }
 async function start(config, request, { source, variables, outputDir = output } = {}) {
   if (active || starting) throw new Error('Já existe uma execução em andamento.');
@@ -148,7 +185,7 @@ async function start(config, request, { source, variables, outputDir = output } 
   const summaryPath = join(outputDir, `${id}.summary.tmp`);
   const reportPath = join(outputDir, `${id}.k6.html`);
   await writeFile(scriptPath, source ?? scriptFor(config), { mode: 0o600 });
-  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
+  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, statusCounts: Object.create(null), checks: Object.create(null), summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
   active = run;
   const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], {
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -300,7 +337,17 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         let settings;
         if (input.kind === 'http') {
           const config = validate({ ...resolved, productionConfirmation: 'PRODUÇÃO' });
-          settings = { ...target, method: config.method, vus: config.vus, duration: config.duration, ramp: config.ramp, p95: config.p95, errorPct: config.errorPct };
+          settings = {
+            ...target,
+            method: config.method,
+            vus: config.vus,
+            duration: config.duration,
+            ramp: config.ramp,
+            p95: config.p95,
+            errorPct: config.errorPct,
+            ...(config.expectedStatus ? { expectedStatus: config.expectedStatus } : {}),
+            ...(config.expectedBody ? { expectedBody: config.expectedBody } : {})
+          };
         } else {
           const script = await scripts.get(source.scriptId);
           settings = { ...target, scriptId: script.id, scriptName: script.name, scriptHash: script.hash };
