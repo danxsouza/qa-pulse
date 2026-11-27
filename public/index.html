@@ -297,7 +297,7 @@
                 </div>
                 <small class="field-hint">Use apenas o valor do token. Ele não é salvo no histórico.</small>
               </div>
-              <div class="wide">
+              <div class="wide request-fields">
                 <h3>Parâmetros de consulta (Query Params)</h3>
                 <p class="hint">Os valores não aparecem na prévia nem no histórico e são anexados à URL apenas em memória.</p>
                 <div id="query-fields" class="stack"></div>
@@ -306,7 +306,7 @@
                   <span>Adicionar parâmetro</span>
                 </button>
               </div>
-              <div class="wide">
+              <div class="wide request-fields">
                 <h3>Cabeçalhos personalizados</h3>
                 <p class="hint">Os valores não aparecem na prévia nem no histórico. Para Authorization, use o campo Bearer.</p>
                 <div id="header-fields" class="stack"></div>
@@ -420,7 +420,7 @@
           <form id="script-form">
             <div class="grid">
               <label class="wide">Script<select id="script-select" name="scriptId" required><option value="">Selecione um script</option></select></label>
-              <div class="wide">
+              <div class="wide script-content-fields">
                 <h3>Conteúdo do script</h3>
                 <p class="hint">Confira o código e as dependências antes de confiar nele. Apenas o arquivo importado é copiado.</p>
                 <label for="script-name">Nome do arquivo</label><input id="script-name" type="text" maxlength="120" value="novo-teste.js" spellcheck="false"><label for="script-source">Código JavaScript</label><div class="code-editor"><pre id="script-highlight" class="script-source code-highlight" aria-hidden="true"></pre><textarea id="script-source" class="script-source script-editor" rows="18" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Escreva ou cole seu script k6 aqui"></textarea></div><p class="hint">Ao salvar, uma nova versão é criada. Não inclua segredos no código.</p><div class="actions"><button id="new-script" class="button subtle" type="button">Novo script</button><button id="save-script-source" class="button subtle" type="button">Salvar versão do script</button><button id="script-to-visual" class="button subtle" type="button">Criar teste visual</button></div><p class="hint">Disponível para scripts gerados pelo QA Pulse sem alterações incompatíveis. O código permanece no editor.</p>
@@ -433,7 +433,7 @@
                 <label>URL declarada<input name="url" type="url" required placeholder="https://exemplo.com"><small>O script decide se usará PULSE_BASE_URL.</small></label>
                 <label class="wide check"><input name="production" type="checkbox"> Este é um ambiente de produção</label>
               </div>
-              <div class="wide">
+              <div class="wide script-variable-fields">
                 <h3>Variáveis da execução</h3>
                 <p class="hint">A URL declarada fica disponível em PULSE_BASE_URL. Valores adicionais não são salvos pelo painel, mas o script pode expô-los.</p>
                 <div id="script-vars"></div>

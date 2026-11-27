@@ -1733,6 +1733,28 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
 }
 .stage-number { align-self: center; }
 
+/* Spacing for the new-test form and its repeatable fields. */
+#form .form-card > p { margin-bottom: 18px; }
+#form #manual-fields { margin-top: 0; }
+#form .request-fields { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+#form .request-fields .stack { align-self: stretch; }
+#form .request-fields .stack:empty { display: none; }
+#form .form-card > .detail-note { margin: 18px 0 0; }
+#form #simple-load,
+#form #staged-load { margin-top: 16px; }
+#form #simple-load > p,
+#form #staged-load > p:first-child { margin-bottom: 16px; }
+#form #load-stages { margin-bottom: 16px; }
+#form #add-load-stage + .hint { margin-top: 12px; }
+#form .actions { flex-wrap: wrap; }
+#script-form .script-content-fields { display: grid; gap: 8px; min-width: 0; }
+#script-form .script-content-fields .actions { flex-wrap: wrap; margin-top: 8px; }
+#script-form .script-variable-fields { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+#script-form #script-vars { display: grid; align-self: stretch; gap: 12px; }
+#script-form #script-vars:empty { display: none; }
+#script-form #script-manual { margin-top: 0; }
+#script-form .actions { flex-wrap: wrap; }
+
 .load-chart {
   display: flex;
   flex-wrap: wrap;
@@ -1743,7 +1765,7 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
 }
 
 .load-chart svg { width: 100%; height: 120px; border-bottom: 1px solid var(--line-strong); }
-@media (max-width: 600px) { .stage-row { grid-template-columns: 1fr 1fr; } .stage-row .stage-number, .stage-row button { grid-column: 1 / -1; } .stage-row button { justify-self: start; } }
+@media (max-width: 600px) { .stage-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stage-row .stage-number, .stage-row button { grid-column: 1 / -1; } .stage-row button { justify-self: start; } }
 
 .mode-switch [aria-pressed=true] {
   color: var(--accent);
