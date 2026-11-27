@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -68,18 +68,71 @@ function k6Status() {
   const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
   return result.status === 0 ? { available: true, version: result.stdout.trim() } : { available: false, version: null };
 }
-async function save(run) { await mkdir(output, { recursive: true }); await writeFile(join(output, `${run.id}.json`), JSON.stringify(run, null, 2)); }
-async function history() {
-  let names; try { names = await readdir(output); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
-  const entries = await Promise.all(names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n)).map(async n => { try { return JSON.parse(await readFile(join(output, n), 'utf8')); } catch { return null; } }));
-  return entries.filter(Boolean).sort ( (a, b) => b.startedAt.localeCompare(a.startedAt));
+async function save(run, outputDir = output) { await mkdir(outputDir, { recursive: true }); await writeFile(join(outputDir, `${run.id}.json`), JSON.stringify(run, null, 2)); }
+async function history(outputDir = output) {
+  let names; try { names = await readdir(outputDir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const entries = await Promise.all(names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n)).map(async n => { try { return JSON.parse(await readFile(join(outputDir, n), 'utf8')); } catch { return null; } }));
+  return entries.filter(Boolean).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+export function recordPoint(run, event) {
+  if (event?.type !== 'Point') return;
+  const value = event.data?.value;
+  if (!Number.isFinite(value)) return;
+  if (!['http_reqs', 'http_req_failed', 'vus', 'http_req_duration'].includes(event.metric)) return;
+  const parsedTime = Date.parse(event.data?.time);
+  const eventMs = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+  const startedMs = Date.parse(run.startedAt);
+  const sec = Math.max(0, Math.floor((eventMs - (Number.isFinite(startedMs) ? startedMs : eventMs)) / 1000));
+  if (!run.buckets) run.buckets = new Map();
+  let bucket = run.buckets.get(sec);
+  if (!bucket) { bucket = { requests: 0, errors: 0, vus: null, durations: [] }; run.buckets.set(sec, bucket); }
+  if (event.metric === 'http_reqs') { run.metrics.requests += value; bucket.requests += value; }
+  else if (event.metric === 'http_req_failed') { run.metrics.errors += value; bucket.errors += value; }
+  else if (event.metric === 'vus') { run.metrics.vus = value; bucket.vus = value; }
+  else if (event.metric === 'http_req_duration') {
+    run.samples.push(value);
+    if (run.samples.length > 10000) run.samples.shift();
+    if (bucket.durations.length < 2000) bucket.durations.push(value);
+  }
+}
+export function buildSeries(buckets) {
+  if (!buckets || !buckets.size) return [];
+  const keys = [...buckets.keys()].sort((a, b) => a - b);
+  const maxSec = Math.min(keys[keys.length - 1], 4200);
+  const slots = [];
+  let lastVus = 0;
+  for (let sec = 0; sec <= maxSec; sec += 1) {
+    const bucket = buckets.get(sec);
+    if (bucket?.vus != null) lastVus = bucket.vus;
+    slots.push({ t: sec, requests: bucket?.requests || 0, errors: bucket?.errors || 0, vus: lastVus, durations: bucket?.durations || [] });
+  }
+  const step = slots.length > 120 ? Math.ceil(slots.length / 120) : 1;
+  const series = [];
+  for (let i = 0; i < slots.length; i += step) {
+    const group = slots.slice(i, i + step);
+    const span = group.length;
+    let totalReqs = 0, totalErrors = 0, vus = 0;
+    const durations = [];
+    for (const slot of group) {
+      totalReqs += slot.requests;
+      totalErrors += slot.errors;
+      if (slot.vus > vus) vus = slot.vus;
+      for (const duration of slot.durations) durations.push(duration);
+    }
+    durations.sort((a, b) => a - b);
+    const p95 = durations.length ? Number(durations[Math.ceil(durations.length * 0.95) - 1].toFixed(1)) : null;
+    const rps = Number((totalReqs / span).toFixed(2));
+    const errorPct = totalReqs ? Number(((totalErrors / totalReqs) * 100).toFixed(2)) : 0;
+    series.push({ t: group[group.length - 1].t, rps, p95, errorPct, errors: totalErrors, vus });
+  }
+  return series;
 }
 function publicRun(run) {
   if (!run) return null;
-  const { child, samples, ...data } = run;
+  const { child, samples, buckets, ...data } = run;
   const sorted = [...samples].sort((a, b) => a - b);
   const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
-  return { ...data, metrics };
+  return { ...data, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
 }
 async function start(config, request) {
   if (active || starting) throw new Error('Já existe uma execução em andamento.');
@@ -90,24 +143,31 @@ async function start(config, request) {
   await mkdir(output, { recursive: true });
   const scriptPath = join(output, `${id}.js`);
   const summaryPath = join(output, `${id}.summary.tmp`);
+  const reportPath = join(output, `${id}.k6.html`);
   await writeFile(scriptPath, scriptFor(config));
-  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, samples: [] };
+  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
   active = run;
-  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, QA_PULSE_REQUEST: JSON.stringify(request) } });
+  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: {
+      ...process.env,
+      QA_PULSE_REQUEST: JSON.stringify(request),
+      K6_WEB_DASHBOARD: 'true',
+      K6_WEB_DASHBOARD_PORT: '-1',
+      K6_WEB_DASHBOARD_PERIOD: '1s',
+      K6_WEB_DASHBOARD_EXPORT: reportPath
+    }
+  });
   run.child = child;
   createInterface({ input: child.stdout }).on('line', line => {
     let event; try { event = JSON.parse(line); } catch { return; }
-    if (event.type !== 'Point') return;
-    const value = event.data.value;
-    if (event.metric === 'http_reqs') run.metrics.requests += value;
-    if (event.metric === 'http_req_failed') run.metrics.errors += value;
-    if (event.metric === 'vus') run.metrics.vus = value;
-    if (event.metric === 'http_req_duration') { run.samples.push(value); if (run.samples.length > 10000) run.samples.shift(); }
+    recordPoint(run, event);
   });
   child.on('error', error => { run.message = error.message; });
   child.on('close', async (code, signal) => {
     run.endedAt = new Date().toISOString();
     try { run.summary = JSON.parse(await readFile(summaryPath, 'utf8')); } catch { /* interrupted or unable to produce a summary */ }
+    try { const info = await stat(reportPath); run.k6Report = info.size > 0; } catch { run.k6Report = false; }
     run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
     run.message = run.message || (run.status === 'falhou' ? `k6 encerrou com código ${code ?? signal}. Verifique a configuração e o acesso ao destino.` : null);
     try { await save(publicRun(run)); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
@@ -177,7 +237,7 @@ async function body(req) {
   let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 16384) throw new Error('Dados muito grandes.'); }
   try { return JSON.parse(text); } catch { throw new Error('Dados inválidos.'); }
 }
-export function createServer({ pickFolder = selectFolder } = {}) {
+export function createServer({ pickFolder = selectFolder, outputDir = output } = {}) {
   let browsing = false;
   return http.createServer(async (req, res) => {
     try {
@@ -190,7 +250,26 @@ export function createServer({ pickFolder = selectFolder } = {}) {
       const path = new URL(req.url, `http://${host}`).pathname;
       if (req.method === 'GET' && types[path]) { const [file, type] = types[path]; res.writeHead(200, { 'Content-Type': type, 'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(join(root, 'public', file))); }
       if (req.method === 'GET' && path === '/api/status') return reply(res, 200, { k6: k6Status(), active: publicRun(active) });
-      if (req.method === 'GET' && path === '/api/history') return reply(res, 200, await history());
+      if (req.method === 'GET' && path === '/api/history') return reply(res, 200, await history(outputDir));
+      const reportMatch = path.match(/^\/api\/runs\/([a-f0-9-]{36})\/k6-report$/);
+      if (req.method === 'GET' && reportMatch) {
+        const reportId = reportMatch[1];
+        let html;
+        try { html = await readFile(join(outputDir, `${reportId}.k6.html`)); }
+        catch (error) {
+          if (error.code === 'ENOENT') return reply(res, 404, { error: 'Relatório do k6 não disponível para esta execução.' });
+          throw error;
+        }
+        const download = new URL(req.url, `http://${host}`).searchParams.get('download') === '1';
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+          'X-Content-Type-Options': 'nosniff',
+          ...(download ? { 'Content-Disposition': `attachment; filename="k6-relatorio-${reportId}.html"` } : {})
+        });
+        return res.end(html);
+      }
       if (req.method === 'GET' && path === '/api/systems') return reply(res, 200, await catalog.read());
       if (req.method === 'POST' && path === '/api/systems/save') return reply(res, 200, await catalog.save(await body(req)));
       if (req.method === 'POST' && path === '/api/systems/delete') return reply(res, 200, await catalog.remove((await body(req)).id));

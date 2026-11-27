@@ -12,7 +12,9 @@ npm start
 
 Abra <http://localhost:4317>. Para usar outra porta, execute `PORT=4318 npm start`. Para parar o painel, pressione Ctrl+C no terminal.
 
-Configure um endpoint HTTP, o ambiente, a quantidade de usuários virtuais, a rampa, o tempo de patamar e os limites; depois inicie o teste. A duração total inclui a rampa. O teste termina ao fim do patamar, sem rampa de descida. O k6 avalia os limites ao final. A taxa de erros usa a métrica `http_req_failed` do k6. Durante a execução, o p95 exibido usa até as últimas 10 mil amostras; o resultado final usa o resumo do k6.
+Configure um endpoint HTTP, o ambiente, a quantidade de usuários virtuais, a rampa, o tempo de patamar e os limites; depois inicie o teste. A duração total inclui a rampa. O teste termina ao fim do patamar, sem rampa de descida. O k6 avalia os limites ao final. A taxa de erros usa a métrica `http_req_failed` do k6. Durante a execução, o painel exibe gráficos em tempo real (latência p95, vazão/VUs e erros HTTP) e o p95 ao vivo usa até as últimas 10 mil amostras; o resultado final usa o resumo do k6 e permanece com os gráficos disponíveis no histórico.
+
+Quando o teste gera dados suficientes para o exportador do k6, um relatório HTML completo também fica disponível em `output/execucoes/<id>.k6.html` com botões para abrir ou baixar diretamente pelo painel.
 
 Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. Esta versão não oferece parâmetros de URL nem importação de scripts k6. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando PRODUÇÃO; só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
 
