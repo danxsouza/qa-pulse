@@ -1,6 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const titles = { overview: 'Visão geral', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
+const titles = { overview: 'Visão geral', systems: 'Sistemas', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
 let current = 'overview', selected = null, running = null, records = [];
 function navigate(view) {
   current = view;
@@ -8,13 +8,14 @@ function navigate(view) {
   document.querySelectorAll('.nav').forEach(el => { el.classList.toggle('active', el.dataset.view === view); });
   $('#header-title').textContent = titles[view];
   if (view === 'execution') renderExecution();
+  if (view === 'systems') loadSystems();
 }
 document.querySelectorAll('[data-view],[data-go]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.view || el.dataset.go)));
 const theme = localStorage.getItem('qa-pulse-theme') || 'light';
 document.documentElement.dataset.theme = theme;
 $('#theme').addEventListener('click', () => { const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; document.documentElement.dataset.theme = next; localStorage.setItem('qa-pulse-theme', next); });
 const form = $('#form');
-form.elements.production.addEventListener('change', () => { $('#production-warning').hidden = !form.elements.production.checked; form.elements.productionConfirmation.required = form.elements.production.checked; });
+form.elements.production.addEventListener('change', updateProduction);
 async function api(path, options) { const response = await fetch(path, options); const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.'); return result; }
 const post = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
 form.addEventListener('submit', async event => {
@@ -41,7 +42,7 @@ function summary(run) {
   const requests = finalRequests ?? run.metrics.requests;
   const rps = finalRps ?? run.metrics.rps;
   const badge = ['falhou', 'limites excedidos'].includes(run.status) ? 'bad' : '';
-  return `<div class="run-top"><div><h2>${esc(run.config.method)} ${esc(run.config.url)}</h2><div class="run-meta">${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div><p class="detail-note">Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}`}</p>${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2>${esc(run.config.method)} ${esc(run.config.url)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div><p class="detail-note">Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}`}</p>${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
 function renderHistory() {
@@ -63,3 +64,70 @@ async function refresh() {
   } catch (error) { $('#k6-status').textContent = `Não foi possível conectar ao servidor: ${error.message}`; $('#k6-badge').textContent = 'Indisponível'; $('#k6-badge').classList.add('bad'); }
 }
 refresh(); setInterval(refresh, 2000);
+
+let systems = [], editing = null, preview = [];
+const systemSelect = $('#run-system'), environmentSelect = $('#run-environment');
+function updateProduction() {
+  const environment = systems.find(s => s.id === systemSelect.value)?.environments.find(e => e.id === environmentSelect.value);
+  const production = systemSelect.value ? environment?.production : form.elements.production.checked;
+  $('#production-warning').hidden = !production;
+  form.elements.productionConfirmation.required = Boolean(production);
+}
+function updateRunEnvironment() {
+  const system = systems.find(s => s.id === systemSelect.value);
+  const previous = environmentSelect.value;
+  environmentSelect.innerHTML = system ? system.environments.map(e => `<option value="${esc(e.id)}">${esc(e.name)}${e.production ? ' · Produção' : ''}</option>`).join('') : '';
+  if (system?.environments.some(e => e.id === previous)) environmentSelect.value = previous;
+  $('#run-environment-label').hidden = !system; $('#run-path-label').hidden = !system; $('#selected-base').hidden = !system; $('#manual-fields').hidden = Boolean(system);
+  form.elements.url.required = !system; form.elements.environment.required = !system;
+  for (const control of $('#manual-fields').querySelectorAll('input, select')) control.disabled = Boolean(system);
+  updateBase();
+}
+function updateBase() { const env = systems.find(s => s.id === systemSelect.value)?.environments.find(e => e.id === environmentSelect.value); $('#selected-base').textContent = env ? `URL base: ${env.url}${env.production ? ' · Ambiente de produção' : ''}` : ''; updateProduction(); }
+systemSelect.addEventListener('change', updateRunEnvironment); environmentSelect.addEventListener('change', updateBase);
+async function loadSystems() {
+  try {
+    systems = await api('/api/systems');
+    const previous = systemSelect.value;
+    systemSelect.innerHTML = '<option value="">URL avulsa</option>' + systems.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    if (systems.some(s => s.id === previous)) systemSelect.value = previous;
+    updateRunEnvironment(); renderSystems();
+  } catch (error) { $('#system-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
+}
+function renderSystems() {
+  const list = $('#system-list');
+  list.innerHTML = systems.length ? systems.map((s, i) => `<article class="card run-card"><div class="system-head"><h2>${esc(s.name)}</h2><div class="system-actions"><button class="button subtle" data-edit="${i}">Editar</button><button class="button subtle" data-delete="${i}">Excluir</button></div></div>${s.environments.map(e => `<div class="system-env"><div><strong>${esc(e.name)}</strong><p>${esc(e.url)}</p></div>${e.production ? '<span class="badge bad">Produção</span>' : ''}</div>`).join('')}</article>`).join('') : '<div class="card empty">Nenhum sistema cadastrado. Crie um sistema ou importe do QA Agent.</div>';
+  list.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openSystem(systems[Number(b.dataset.edit)])));
+  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => { const s = systems[Number(b.dataset.delete)]; if (!window.confirm(`Excluir o sistema "${s.name}" do QA Pulse? O histórico será preservado.`)) return; try { await api('/api/systems/delete', post({ id: s.id })); await loadSystems(); } catch (error) { window.alert(error.message); } }));
+}
+function environmentRow(env = {}) {
+  const row = document.createElement('div'); row.className = 'env-row'; row.dataset.id = env.id || '';
+  row.innerHTML = `<div class="grid"><label>Nome do ambiente<input class="env-name" maxlength="80" required value="${esc(env.name || '')}" placeholder="Ex.: homologação"></label><label>URL base<input class="env-url" type="url" required value="${esc(env.url || '')}" placeholder="https://exemplo.com/api"></label><label class="wide check"><input class="env-production" type="checkbox" ${env.production ? 'checked' : ''}> Ambiente de produção</label></div><div class="actions"><button class="button subtle remove-env" type="button">Remover ambiente</button></div>`;
+  row.querySelector('.remove-env').addEventListener('click', () => row.remove());
+  return row;
+}
+function openSystem(system) {
+  editing = system?.id || null; const f = $('#system-form'); f.hidden = false; f.elements.name.value = system?.name || ''; $('#system-form-title').textContent = editing ? 'Editar sistema' : 'Novo sistema'; $('#system-error').textContent = ''; $('#environment-fields').replaceChildren(...(system?.environments || [{}]).map(environmentRow)); f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+$('#new-system').addEventListener('click', () => openSystem());
+$('#cancel-system').addEventListener('click', () => { $('#system-form').hidden = true; });
+$('#add-environment').addEventListener('click', () => $('#environment-fields').append(environmentRow()));
+$('#system-form').addEventListener('submit', async event => {
+  event.preventDefault(); const systemForm = event.currentTarget; $('#system-error').textContent = '';
+  const environments = [...document.querySelectorAll('#environment-fields .env-row')].map(row => ({ id: row.dataset.id, name: row.querySelector('.env-name').value, url: row.querySelector('.env-url').value, production: row.querySelector('.env-production').checked }));
+  try { await api('/api/systems/save', post({ id: editing, name: systemForm.elements.name.value, environments })); systemForm.hidden = true; await loadSystems(); } catch (error) { $('#system-error').textContent = error.message; }
+});
+$('#import-form').addEventListener('submit', async event => {
+  event.preventDefault(); $('#import-error').textContent = ''; $('#import-preview').replaceChildren();
+  try { const result = await api('/api/import/preview', post({ folder: event.currentTarget.elements.folder.value })); preview = result.systems; renderPreview(result.ignored); } catch (error) { $('#import-error').textContent = error.message; }
+});
+function renderPreview(ignored) {
+  const target = $('#import-preview');
+  target.innerHTML = `<p class="detail-note">${preview.length} sistema(s) encontrado(s). ${ignored.length ? `${ignored.length} arquivo(s) ignorado(s) por não terem ambientes válidos.` : ''} Revise a classificação antes de importar.</p>` + preview.map((s, i) => `<div class="import-item"><label class="check"><input type="checkbox" class="import-select" data-index="${i}"> ${esc(s.name)}</label>${s.environments.map((env, j) => `<div class="env-row"><strong>${esc(env.name)}</strong><p class="hint">${esc(env.url)}</p><label class="check"><input type="checkbox" class="import-production" data-system="${i}" data-env="${j}" ${env.production ? 'checked' : ''}> Ambiente de produção</label></div>`).join('')}</div>`).join('') + (preview.length ? '<div class="import-controls"><button class="button primary" id="confirm-import" type="button">Importar selecionados</button></div>' : '');
+  $('#confirm-import')?.addEventListener('click', async () => {
+    $('#import-error').textContent = '';
+    const chosen = [...target.querySelectorAll('.import-select:checked')].map(input => { const i = Number(input.dataset.index); return { name: preview[i].name, environments: preview[i].environments.map((e, j) => ({ ...e, production: target.querySelector(`.import-production[data-system="${i}"][data-env="${j}"]`).checked })) }; });
+    try { await api('/api/import/confirm', post({ systems: chosen })); target.replaceChildren(); await loadSystems(); } catch (error) { $('#import-error').textContent = error.message; }
+  });
+}
+loadSystems();

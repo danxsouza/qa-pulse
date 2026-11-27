@@ -5,9 +5,11 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { createCatalog, previewAgent, resolveTarget } from './catalog.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const output = join(root, 'output', 'execucoes');
+const catalog = createCatalog(join(root, 'output', 'sistemas.json'));
 const port = Number(process.env.PORT || 4317);
 let active = null;
 let starting = false;
@@ -29,7 +31,7 @@ export function validate(input) {
   if (!environment || environment.length > 80) throw new Error('Informe o ambiente (até 80 caracteres).');
   if (input.production !== true && input.production !== false) throw new Error('Informe se o ambiente é de produção.');
   if (input.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
-  return { url: url.href, method, environment, production: input.production, vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100) };
+  return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100) };
 }
 
 export function scriptFor(c) {
@@ -109,7 +111,12 @@ export function createServer() {
       if (req.method === 'GET' && types[path]) { const [file, type] = types[path]; res.writeHead(200, { 'Content-Type': type, 'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(join(root, 'public', file))); }
       if (req.method === 'GET' && path === '/api/status') return reply(res, 200, { k6: k6Status(), active: publicRun(active) });
       if (req.method === 'GET' && path === '/api/history') return reply(res, 200, await history());
-      if (req.method === 'POST' && path === '/api/run') { const config = validate(await body(req)); return reply(res, 201, await start(config)); }
+      if (req.method === 'GET' && path === '/api/systems') return reply(res, 200, await catalog.read());
+      if (req.method === 'POST' && path === '/api/systems/save') return reply(res, 200, await catalog.save(await body(req)));
+      if (req.method === 'POST' && path === '/api/systems/delete') return reply(res, 200, await catalog.remove((await body(req)).id));
+      if (req.method === 'POST' && path === '/api/import/preview') return reply(res, 200, await previewAgent((await body(req)).folder));
+      if (req.method === 'POST' && path === '/api/import/confirm') return reply(res, 200, await catalog.import((await body(req)).systems));
+      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); return reply(res, 201, await start(config)); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
     } catch (error) { return reply(res, 400, { error: error.message }); }
