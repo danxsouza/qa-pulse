@@ -1,7 +1,7 @@
 import { compareRuns } from './comparison.js';
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const titles = { overview: 'Visão geral', systems: 'Sistemas', scripts: 'Scripts k6', compare: 'Comparar', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
+const titles = { overview: 'Visão geral', systems: 'Sistemas', tests: 'Catálogo de testes', scripts: 'Scripts k6', compare: 'Comparar', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
 let current = 'overview', selected = null, running = null, records = [];
 function navigate(view) {
   current = view;
@@ -10,6 +10,7 @@ function navigate(view) {
   $('#header-title').textContent = titles[view];
   if (view === 'execution') renderExecution();
   if (view === 'systems') loadSystems();
+  if (view === 'tests') loadTests();
   if (view === 'scripts') loadScripts();
   if (view === 'compare') updateComparisonOptions();
 }
@@ -44,6 +45,7 @@ form.addEventListener('submit', event => {
   event.preventDefault(); $('#form-error').textContent = '';
   const data = Object.fromEntries(new FormData(form));
   data.production = form.elements.production.checked;
+  if (loadedHttpTest) data.testId = loadedHttpTest.id;
   data.headers = [...document.querySelectorAll('#header-fields .header-row')].map(row => ({ name: row.querySelector('.header-name').value, value: row.querySelector('.header-value').value }));
   if (data.jsonBody?.trim()) { try { JSON.parse(data.jsonBody); } catch { $('#form-error').textContent = 'O corpo precisa conter JSON válido.'; return; } }
   const system = systems.find(s => s.id === data.systemId), env = system?.environments.find(e => e.id === data.environmentId);
@@ -134,15 +136,21 @@ function summary(run, { actions = true } = {}) {
   const reportActions = actions && run.k6Report
     ? `<div class="run-report-actions"><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a></div>`
     : '';
-  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
 function renderHistory() {
   const list = $('#history-list');
-  if (!records.length) { list.innerHTML = '<div class="card empty">Nenhuma execução salva ainda.</div>'; return; }
-  list.innerHTML = records.map((run, index) => `<button class="card run-card history-button" data-index="${index}" aria-label="Abrir execução ${esc(run.config.environment)} de ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}">${summary(run, { actions: false })}</button>`).join('');
-  list.querySelectorAll('[data-index]').forEach(button => button.addEventListener('click', () => { selected = records[Number(button.dataset.index)]; navigate('execution'); }));
+  const filter = $('#history-test-filter'); const selectedFilter = filter.value;
+  const linked = new Map(); for (const run of records) if (run.config?.testId && !linked.has(run.config.testId)) linked.set(run.config.testId, run.config.testName || 'Teste salvo');
+  filter.innerHTML = '<option value="">Todos os testes</option>' + [...linked].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
+  if (linked.has(selectedFilter)) filter.value = selectedFilter;
+  const visible = filter.value ? records.filter(r => r.config?.testId === filter.value) : records;
+  if (!visible.length) { list.innerHTML = '<div class="card empty">Nenhuma execução salva ainda.</div>'; return; }
+  list.innerHTML = visible.map((run, index) => `<button class="card run-card history-button" data-index="${index}" aria-label="Abrir execução ${esc(run.config.environment)} de ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}">${summary(run, { actions: false })}</button>`).join('');
+  list.querySelectorAll('[data-index]').forEach(button => button.addEventListener('click', () => { selected = visible[Number(button.dataset.index)]; navigate('execution'); }));
 }
+$('#history-test-filter').addEventListener('change', renderHistory);
 async function refresh() {
   try {
     const [status, history] = await Promise.all([api('/api/status'), api('/api/history')]);
@@ -305,7 +313,7 @@ $('#add-script-var').addEventListener('click', () => {
 scriptForm.addEventListener('submit', event => {
   event.preventDefault(); $('#script-error').textContent = '';
   if (!currentScript || currentScript.id !== $('#script-select').value) { $('#script-error').textContent = 'Selecione e revise um script.'; return; }
-  const data = Object.fromEntries(new FormData(scriptForm)); data.hash = currentScript.hash; data.trusted = scriptForm.elements.trusted.checked; data.production = scriptForm.elements.production.checked;
+  const data = Object.fromEntries(new FormData(scriptForm)); data.hash = currentScript.hash; if (loadedScriptTest) data.testId = loadedScriptTest.id; data.trusted = scriptForm.elements.trusted.checked; data.production = scriptForm.elements.production.checked;
   data.variables = [...document.querySelectorAll('#script-vars .header-row')].map(row => ({ name: row.querySelector('.var-name').value, value: row.querySelector('.var-value').value }));
   const system = systems.find(s => s.id === data.systemId), env = system?.environments.find(e => e.id === data.environmentId);
   pendingScript = data;
@@ -370,4 +378,76 @@ function renderComparison() {
     return `<tr><th scope="row">${label}</th><td>${show(m.base)}</td><td>${show(m.current)}</td><td>${formatDelta(m.delta, deltaUnit, digits)}<br><span class="hint">${relative}</span></td></tr>`;
   }).join('');
   result.innerHTML = `<div class="compare-context">${contextCard(base, 'Referência')}${contextCard(current, 'Comparação')}</div><div class="notice compare-warnings"><strong>Pontos para avaliar</strong><ul>${comparison.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div><div class="card form-card"><h2>Métricas finais</h2><p>Latência, vazão, requisições e erros vêm do resumo final do k6. A duração é o tempo observado entre início e encerramento no painel.</p><div class="compare-table-wrap"><table class="compare-table"><thead><tr><th scope="col">Métrica</th><th scope="col">Referência</th><th scope="col">Comparação</th><th scope="col">Diferença · variação</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="compare-context compare-thresholds"><div class="card form-card"><h2>Limites · referência</h2>${thresholdList(comparison.thresholds.base)}</div><div class="card form-card"><h2>Limites · comparação</h2>${thresholdList(comparison.thresholds.current)}</div></div>`;
+}
+
+let savedTests = [], loadedHttpTest = null, loadedScriptTest = null;
+function updateTestContext(kind) {
+  const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
+  const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context');
+  const button = kind === 'http' ? $('#save-http-test') : $('#save-script-test');
+  context.hidden = !item; context.textContent = item ? `Preparando teste salvo: ${item.name}. Alterações feitas aqui valem para esta execução; salve para atualizar o catálogo.` : '';
+  button.textContent = item ? 'Salvar alterações no catálogo' : 'Salvar no catálogo';
+  $(kind === 'http' ? '#detach-http-test' : '#detach-script-test').hidden = !item;
+}
+function testSettings(formElement, kind) {
+  const values = Object.fromEntries(new FormData(formElement));
+  const target = values.systemId ? { systemId: values.systemId, environmentId: values.environmentId, ...(kind === 'http' ? { path: values.path || '' } : {}) } : { url: values.url, environment: values.environment, production: formElement.elements.production.checked };
+  if (kind === 'script') return { ...target, scriptId: values.scriptId };
+  return { ...target, method: values.method, vus: values.vus, duration: values.duration, ramp: values.ramp, p95: values.p95, errorPct: values.errorPct };
+}
+async function saveTest(kind) {
+  const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
+  const formElement = kind === 'http' ? form : scriptForm;
+  const name = window.prompt('Nome do teste:', item?.name || ''); if (name === null) return;
+  const error = kind === 'http' ? $('#form-error') : $('#script-error'); error.textContent = '';
+  try {
+    const saved = await api('/api/tests/save', post({ id: item?.id, name, kind, settings: testSettings(formElement, kind) }));
+    if (kind === 'http') loadedHttpTest = saved; else loadedScriptTest = saved;
+    updateTestContext(kind); error.textContent = ''; contextMessage(kind, 'Teste salvo no catálogo.');
+  } catch (err) { error.textContent = err.message; }
+}
+function contextMessage(kind, message) { const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context'); context.hidden = false; context.textContent = `${message} ${context.textContent}`; }
+$('#detach-http-test').addEventListener('click', () => { loadedHttpTest = null; invalidatePreview(); updateTestContext('http'); });
+$('#detach-script-test').addEventListener('click', () => { loadedScriptTest = null; resetScriptPreview(); updateTestContext('script'); });
+$('#save-http-test').addEventListener('click', () => saveTest('http'));
+$('#save-script-test').addEventListener('click', () => saveTest('script'));
+async function loadTests() {
+  try { savedTests = await api('/api/tests'); renderTests(); } catch (error) { $('#test-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
+}
+function renderTests() {
+  const list = $('#test-list');
+  list.innerHTML = savedTests.length ? savedTests.map((item, index) => `<article class="card run-card"><div class="system-head"><div><h2>${esc(item.name)}</h2><p class="run-meta">${item.kind === 'script' ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.method)} · ${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? 'Sistema e ambiente cadastrados' : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p></div><div class="test-actions"><button class="button primary" data-prepare="${index}">Preparar</button><button class="button subtle" data-test-edit="${index}">Editar</button><button class="button subtle" data-test-copy="${index}">Duplicar</button><button class="button subtle" data-test-delete="${index}">Excluir</button></div></div></article>`).join('') : '<div class="card empty">Nenhum teste salvo. Configure um teste HTTP ou script e selecione Salvar no catálogo.</div>';
+  for (const selector of ['prepare', 'testEdit']) list.querySelectorAll(`[data-${selector === 'prepare' ? 'prepare' : 'test-edit'}]`).forEach(button => button.addEventListener('click', () => prepareTest(savedTests[Number(button.dataset[selector])])));
+  list.querySelectorAll('[data-test-copy]').forEach(button => button.addEventListener('click', async () => {
+    const item = savedTests[Number(button.dataset.testCopy)], name = window.prompt('Nome da cópia:', `${item.name} (cópia)`); if (name === null) return;
+    try { await api('/api/tests/save', post({ name, kind: item.kind, settings: item.settings })); await loadTests(); } catch (error) { window.alert(error.message); }
+  }));
+  list.querySelectorAll('[data-test-delete]').forEach(button => button.addEventListener('click', async () => {
+    const item = savedTests[Number(button.dataset.testDelete)]; if (!window.confirm(`Excluir o teste "${item.name}" do catálogo? O histórico será preservado.`)) return;
+    try { await api('/api/tests/delete', post({ id: item.id })); if (loadedHttpTest?.id === item.id) { loadedHttpTest = null; updateTestContext('http'); } if (loadedScriptTest?.id === item.id) { loadedScriptTest = null; updateTestContext('script'); } await loadTests(); } catch (error) { window.alert(error.message); }
+  }));
+}
+async function prepareTest(item) {
+  await loadSystems();
+  const config = item.settings;
+  if (config.systemId && !systems.find(s => s.id === config.systemId)?.environments.some(e => e.id === config.environmentId)) { window.alert('O sistema ou ambiente salvo não está disponível. Atualize o cadastro antes de preparar o teste.'); return; }
+  if (item.kind === 'http') {
+    form.reset(); $('#header-fields').replaceChildren(); invalidatePreview();
+    systemSelect.value = config.systemId || ''; updateRunEnvironment();
+    if (config.systemId) { environmentSelect.value = config.environmentId; updateBase(); form.elements.path.value = config.path || ''; }
+    else { form.elements.url.value = config.url; form.elements.environment.value = config.environment; form.elements.production.checked = config.production; updateProduction(); }
+    for (const key of ['method','vus','duration','ramp','p95','errorPct']) form.elements[key].value = config[key];
+    updateBodyAvailability(); loadedHttpTest = item; updateTestContext('http'); navigate('new');
+  } else {
+    await loadScripts();
+    if (!scriptFiles.some(script => script.id === config.scriptId)) { window.alert('O script salvo não está disponível. Importe-o novamente e atualize o teste.'); return; }
+    scriptForm.reset(); $('#script-vars').replaceChildren(); resetScriptPreview();
+    scriptSystem.value = config.systemId || ''; updateScriptSystem();
+    if (config.systemId) { scriptEnv.value = config.environmentId; updateScriptBase(); }
+    else { scriptForm.elements.url.value = config.url; scriptForm.elements.environment.value = config.environment; scriptForm.elements.production.checked = config.production; updateScriptProduction(); }
+    $('#script-select').value = config.scriptId; await showScript();
+    loadedScriptTest = item; updateTestContext('script');
+    if (currentScript?.hash !== config.scriptHash) contextMessage('script', 'O script mudou desde que o teste foi salvo. Revise o conteúdo e salve novamente se desejar atualizar a referência.');
+    navigate('scripts');
+  }
 }

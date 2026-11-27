@@ -49,3 +49,11 @@ Valores das variáveis informadas são passados ao processo por variáveis de am
 Em **Comparar**, selecione uma execução de referência e outra para confrontar lado a lado. A tabela usa as métricas finais do resumo do k6: latência p95, vazão média, requisições e taxa de erros. A duração é o tempo observado entre início e fim pelo painel; a diferença é a segunda execução menos a referência. Taxa de erros mostra diferença em pontos percentuais e variação relativa. Quando a referência é zero, a variação percentual não é calculada.
 
 A comparação também mostra os limites registrados em cada resumo e avisa sobre diferenças ou dados ausentes de configuração. Cabeçalhos, corpos, autenticação e variáveis não são guardados no histórico e podem ser diferentes. Para scripts, o hash identifica o conteúdo, mas o destino é declarado e parâmetros ou dependências externas podem mudar. Resultados parciais ou sem resumo final devem ser interpretados com cuidado; valores ausentes aparecem como indisponíveis. A comparação não classifica automaticamente regressões.
+
+## Catálogo de testes
+
+Em **Novo teste** ou **Scripts k6**, use **Salvar no catálogo** para guardar a configuração reutilizável. Em **Catálogo de testes**, prepare, edite, duplique ou exclua um teste. Ao preparar, revise a configuração novamente; mudanças feitas apenas na execução não atualizam o cadastro até usar **Salvar alterações no catálogo**. O botão **Desvincular teste salvo** permite preparar uma execução avulsa.
+
+O cadastro fica em `output/testes.json` e não guarda tokens, valores de cabeçalhos, corpo da requisição ou variáveis de script. Esses dados precisam ser informados novamente. Não coloque segredos na URL, no caminho ou no nome do teste. Cada execução vinculada registra o identificador e o nome do teste no momento da execução; o histórico pode ser filtrado por teste e permanece intacto após alterações ou exclusão do cadastro.
+
+Os testes que usam script guardam a referência e o hash do script no momento do salvamento. Se o conteúdo mudar, o painel avisa ao preparar; sempre revise o código e confirme confiança antes de executar. A confirmação de produção continua obrigatória em cada execução. Se um sistema, ambiente ou script salvo não estiver disponível, será necessário recuperá-lo ou ajustar a configuração.
