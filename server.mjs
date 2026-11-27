@@ -5,7 +5,9 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { createCatalog, previewAgent, resolveTarget } from './catalog.mjs';
+import { createCatalog, previewAgent, resolveTarget, cleanUrl } from './catalog.mjs';
+import { createScripts, validateVariables } from './scripts-k6.mjs';
+import { dirname } from 'node:path';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const output = join(root, 'output', 'execucoes');
@@ -134,24 +136,24 @@ function publicRun(run) {
   const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
   return { ...data, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
 }
-async function start(config, request) {
+async function start(config, request, { source, variables, outputDir = output } = {}) {
   if (active || starting) throw new Error('Já existe uma execução em andamento.');
   starting = true;
   try {
   if (!k6Status().available) throw new Error('k6 não encontrado no PATH. Instale o k6 e reinicie o QA Pulse.');
   const id = randomUUID();
-  await mkdir(output, { recursive: true });
-  const scriptPath = join(output, `${id}.js`);
-  const summaryPath = join(output, `${id}.summary.tmp`);
-  const reportPath = join(output, `${id}.k6.html`);
-  await writeFile(scriptPath, scriptFor(config));
+  await mkdir(outputDir, { recursive: true });
+  const scriptPath = join(outputDir, `${id}.js`);
+  const summaryPath = join(outputDir, `${id}.summary.tmp`);
+  const reportPath = join(outputDir, `${id}.k6.html`);
+  await writeFile(scriptPath, source ?? scriptFor(config), { mode: 0o600 });
   const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
   active = run;
   const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], {
     stdio: ['ignore', 'pipe', 'ignore'],
     env: {
-      ...process.env,
-      QA_PULSE_REQUEST: JSON.stringify(request),
+      ...(source === undefined ? process.env : { PATH: process.env.PATH || '', ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }),
+      ...(source === undefined ? { QA_PULSE_REQUEST: JSON.stringify(request) } : variables),
       K6_WEB_DASHBOARD: 'true',
       K6_WEB_DASHBOARD_PORT: '-1',
       K6_WEB_DASHBOARD_PERIOD: '1s',
@@ -170,7 +172,7 @@ async function start(config, request) {
     try { const info = await stat(reportPath); run.k6Report = info.size > 0; } catch { run.k6Report = false; }
     run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
     run.message = run.message || (run.status === 'falhou' ? `k6 encerrou com código ${code ?? signal}. Verifique a configuração e o acesso ao destino.` : null);
-    try { await save(publicRun(run)); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
+    try { await save(publicRun(run), outputDir); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
     const { unlink } = await import('node:fs/promises');
     await Promise.allSettled([unlink(scriptPath), unlink(summaryPath)]);
     if (active === run) active = null;
@@ -233,12 +235,13 @@ export async function selectFolder(platform = process.platform, runner = runFold
   throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
 }
 function reply(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
-async function body(req) {
-  let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 16384) throw new Error('Dados muito grandes.'); }
+async function body(req, limit = 16384) {
+  let text = ''; for await (const chunk of req) { text += chunk; if (text.length > limit) throw new Error('Dados muito grandes.'); }
   try { return JSON.parse(text); } catch { throw new Error('Dados inválidos.'); }
 }
 export function createServer({ pickFolder = selectFolder, outputDir = output } = {}) {
   let browsing = false;
+  const scripts = createScripts(join(dirname(outputDir), 'scripts-k6'));
   return http.createServer(async (req, res) => {
     try {
       const host = req.headers.host || '';
@@ -282,7 +285,26 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       }
       if (req.method === 'POST' && path === '/api/import/preview') return reply(res, 200, await previewAgent((await body(req)).folder));
       if (req.method === 'POST' && path === '/api/import/confirm') return reply(res, 200, await catalog.import((await body(req)).systems));
-      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request)); }
+      if (req.method === 'GET' && path === '/api/scripts') return reply(res, 200, await scripts.list());
+      const scriptMatch = path.match(/^\/api\/scripts\/([0-9a-f-]{36})$/);
+      if (req.method === 'GET' && scriptMatch) return reply(res, 200, await scripts.get(scriptMatch[1]));
+      if (req.method === 'POST' && path === '/api/scripts/import') return reply(res, 201, await scripts.add(await body(req, 270000)));
+      if (req.method === 'POST' && path === '/api/scripts/run') {
+        const input = await body(req);
+        if (input.trusted !== true) throw new Error('Confirme que revisou e confia no script.');
+        const script = await scripts.get(input.scriptId);
+        if (input.hash !== script.hash) throw new Error('O script mudou. Revise-o novamente antes de executar.');
+        const destination = input.systemId ? resolveTarget(await catalog.read(), { ...input, path: '' }) : input;
+        const url = cleanUrl(destination.url);
+        const environment = typeof destination.environment === 'string' ? destination.environment.trim() : '';
+        if (!environment || environment.length > 80 || typeof destination.production !== 'boolean') throw new Error('Informe o ambiente e sua classificação.');
+        if (destination.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
+        const variables = validateVariables(input.variables || []);
+        variables.PULSE_BASE_URL = url;
+        const config = { mode: 'script', scriptName: script.name, scriptHash: script.hash, method: 'SCRIPT', url, environment, production: destination.production, ...(destination.systemId ? { system: destination.system, systemId: destination.systemId, environmentId: destination.environmentId } : {}) };
+        return reply(res, 201, await start(config, null, { source: script.source, variables, outputDir }));
+      }
+      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
     } catch (error) { return reply(res, 400, { error: error.message }); }

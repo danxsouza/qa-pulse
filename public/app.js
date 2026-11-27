@@ -1,6 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const titles = { overview: 'Visão geral', systems: 'Sistemas', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
+const titles = { overview: 'Visão geral', systems: 'Sistemas', scripts: 'Scripts k6', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
 let current = 'overview', selected = null, running = null, records = [];
 function navigate(view) {
   current = view;
@@ -9,6 +9,7 @@ function navigate(view) {
   $('#header-title').textContent = titles[view];
   if (view === 'execution') renderExecution();
   if (view === 'systems') loadSystems();
+  if (view === 'scripts') loadScripts();
 }
 document.querySelectorAll('[data-view],[data-go]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.view || el.dataset.go)));
 const theme = localStorage.getItem('qa-pulse-theme') || 'light';
@@ -103,7 +104,7 @@ function renderCharts(run) {
   }
   const p95Points = run.series.filter(p => p.p95 != null).map(p => ({ t: p.t, v: p.p95 }));
   const lastP95 = p95Points.length ? p95Points[p95Points.length - 1].v : null;
-  const p95Danger = p95Points.some(p => p.v >= run.config.p95);
+  const p95Danger = run.config.mode !== 'script' && p95Points.some(p => p.v >= run.config.p95);
   const rpsPoints = run.series.map(p => ({ t: p.t, v: p.rps }));
   const vuPoints = run.series.map(p => ({ t: p.t, v: p.vus }));
   const peakRps = Math.max(...rpsPoints.map(p => p.v), 0);
@@ -112,7 +113,7 @@ function renderCharts(run) {
   const errPoints = run.series.map(p => ({ t: p.t, v: p.errorPct }));
   const lastErr = errPoints[errPoints.length - 1]?.v ?? 0;
   const errDanger = errPoints.some(p => p.v > run.config.errorPct) || run.metrics.errors > 0;
-  return `<div class="charts">${svgChart({ title: 'Latência p95', caption: `Limite < ${run.config.p95} ms`, latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`, points: p95Points, threshold: run.config.p95, danger: p95Danger })}${svgChart({ title: 'Vazão e VUs', caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`, latestLabel: `${lastRps.toFixed(1)} req/s`, points: rpsPoints, secondaryPoints: vuPoints })}${svgChart({ title: 'Erros HTTP', caption: `Limite ≤ ${run.config.errorPct}%`, latestLabel: `${lastErr.toFixed(1)}%`, points: errPoints, threshold: run.config.errorPct, danger: errDanger })}</div>`;
+  return `<div class="charts">${svgChart({ title: 'Latência p95', caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite < ${run.config.p95} ms`, latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`, points: p95Points, threshold: run.config.p95, danger: p95Danger })}${svgChart({ title: 'Vazão e VUs', caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`, latestLabel: `${lastRps.toFixed(1)} req/s`, points: rpsPoints, secondaryPoints: vuPoints })}${svgChart({ title: 'Erros HTTP', caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite ≤ ${run.config.errorPct}%`, latestLabel: `${lastErr.toFixed(1)}%`, points: errPoints, threshold: run.config.errorPct, danger: errDanger })}</div>`;
 }
 function summary(run, { actions = true } = {}) {
   const metrics = run.summary?.metrics || {};
@@ -131,7 +132,7 @@ function summary(run, { actions = true } = {}) {
   const reportActions = actions && run.k6Report
     ? `<div class="run-report-actions"><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a></div>`
     : '';
-  return `<div class="run-top"><div><h2>${esc(run.config.method)} ${esc(run.config.url)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}<p class="detail-note">Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
 function renderHistory() {
@@ -249,3 +250,69 @@ function renderPreview(ignored) {
   });
 }
 loadSystems();
+
+let scriptFiles = [], currentScript = null, pendingScript = null;
+const scriptForm = $('#script-form'), scriptSystem = $('#script-system'), scriptEnv = $('#script-environment');
+function resetScriptPreview() { pendingScript = null; $('#script-run-preview').hidden = true; }
+scriptForm.addEventListener('input', resetScriptPreview); scriptForm.addEventListener('change', resetScriptPreview);
+async function loadScripts() {
+  try {
+    scriptFiles = await api('/api/scripts');
+    const selected = $('#script-select').value;
+    $('#script-select').innerHTML = '<option value="">Selecione um script</option>' + scriptFiles.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    if (scriptFiles.some(s => s.id === selected)) $('#script-select').value = selected;
+    const oldSystem = scriptSystem.value;
+    scriptSystem.innerHTML = '<option value="">Destino avulso</option>' + systems.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    if (systems.some(s => s.id === oldSystem)) scriptSystem.value = oldSystem;
+    updateScriptSystem();
+  } catch (error) { $('#script-error').textContent = error.message; }
+}
+$('#script-import').addEventListener('submit', async event => {
+  event.preventDefault(); const file = event.currentTarget.elements.file.files[0]; const error = $('#script-import-error'); error.textContent = '';
+  if (!file || !/\.js$/i.test(file.name) || file.size > 131072) { error.textContent = 'Selecione um arquivo .js de até 128 KB.'; return; }
+  try { const saved = await api('/api/scripts/import', post({ name: file.name, source: await file.text() })); event.target.reset(); await loadScripts(); $('#script-select').value = saved.id; await showScript(); } catch (e) { error.textContent = e.message; }
+});
+async function showScript() {
+  resetScriptPreview(); currentScript = null; scriptForm.elements.trusted.checked = false; $('#script-source').textContent = 'Selecione um script para visualizar.';
+  const id = $('#script-select').value; if (!id) return;
+  try { const script = await api(`/api/scripts/${id}`); if ($('#script-select').value !== id) return; currentScript = script; $('#script-source').textContent = script.source; } catch (error) { $('#script-error').textContent = error.message; }
+}
+$('#script-select').addEventListener('change', showScript);
+function updateScriptProduction() {
+  const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value);
+  const production = scriptSystem.value ? env?.production : scriptForm.elements.production.checked;
+  $('#script-production-warning').hidden = !production; scriptForm.elements.productionConfirmation.required = Boolean(production);
+}
+function updateScriptSystem() {
+  const system = systems.find(s => s.id === scriptSystem.value), old = scriptEnv.value;
+  scriptEnv.innerHTML = system ? system.environments.map(e => `<option value="${esc(e.id)}">${esc(e.name)}${e.production ? ' · Produção' : ''}</option>`).join('') : '';
+  if (system?.environments.some(e => e.id === old)) scriptEnv.value = old;
+  $('#script-environment-label').hidden = !system; $('#script-base').hidden = !system; $('#script-manual').hidden = !!system;
+  for (const input of $('#script-manual').querySelectorAll('input')) input.disabled = !!system;
+  updateScriptBase();
+}
+function updateScriptBase() { const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value); $('#script-base').textContent = env ? `URL declarada: ${env.url}${env.production ? ' · Produção' : ''}` : ''; updateScriptProduction(); }
+scriptSystem.addEventListener('change', updateScriptSystem); scriptEnv.addEventListener('change', updateScriptBase); scriptForm.elements.production.addEventListener('change', updateScriptProduction);
+$('#add-script-var').addEventListener('click', () => {
+  if ($('#script-vars').children.length >= 20) { $('#script-error').textContent = 'O limite é de 20 variáveis.'; return; }
+  const row = document.createElement('div'); row.className = 'header-row';
+  row.innerHTML = '<label>Nome da variável<input class="var-name" required maxlength="80" placeholder="Ex.: API_TOKEN"></label><label>Valor<input class="var-value" type="password" autocomplete="off" maxlength="4096"></label><button class="button subtle" type="button">Remover</button>';
+  row.querySelector('button').addEventListener('click', () => { row.remove(); resetScriptPreview(); }); $('#script-vars').append(row); resetScriptPreview();
+});
+scriptForm.addEventListener('submit', event => {
+  event.preventDefault(); $('#script-error').textContent = '';
+  if (!currentScript || currentScript.id !== $('#script-select').value) { $('#script-error').textContent = 'Selecione e revise um script.'; return; }
+  const data = Object.fromEntries(new FormData(scriptForm)); data.hash = currentScript.hash; data.trusted = scriptForm.elements.trusted.checked; data.production = scriptForm.elements.production.checked;
+  data.variables = [...document.querySelectorAll('#script-vars .header-row')].map(row => ({ name: row.querySelector('.var-name').value, value: row.querySelector('.var-value').value }));
+  const system = systems.find(s => s.id === data.systemId), env = system?.environments.find(e => e.id === data.environmentId);
+  pendingScript = data;
+  $('#script-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Script revisado</dt><dd>${esc(currentScript.name)} · SHA-256 ${esc(currentScript.hash)}</dd></div><div><dt>Sistema e ambiente declarado</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>URL declarada</dt><dd>${esc(env?.url || data.url)}</dd></div><div><dt>Variáveis</dt><dd>PULSE_BASE_URL${data.variables.map(v => `, ${esc(v.name)}`).join('')} · valores ocultos</dd></div><div><dt>Carga e limites</dt><dd>Definidos pelo script</dd></div></dl>`;
+  $('#script-run-preview').hidden = false;
+});
+$('#script-confirm').addEventListener('click', async () => {
+  if (!pendingScript) return;
+  const button = $('#script-confirm'); button.disabled = true;
+  try { running = await api('/api/scripts/run', post(pendingScript)); selected = running; $('#script-vars').replaceChildren(); scriptForm.elements.trusted.checked = false; resetScriptPreview(); navigate('execution'); await refresh(); }
+  catch (error) { $('#script-error').textContent = error.message; resetScriptPreview(); }
+  finally { button.disabled = false; }
+});
