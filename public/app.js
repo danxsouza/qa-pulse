@@ -1,6 +1,7 @@
+import { compareRuns } from './comparison.js';
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const titles = { overview: 'Visão geral', systems: 'Sistemas', scripts: 'Scripts k6', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
+const titles = { overview: 'Visão geral', systems: 'Sistemas', scripts: 'Scripts k6', compare: 'Comparar', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
 let current = 'overview', selected = null, running = null, records = [];
 function navigate(view) {
   current = view;
@@ -10,6 +11,7 @@ function navigate(view) {
   if (view === 'execution') renderExecution();
   if (view === 'systems') loadSystems();
   if (view === 'scripts') loadScripts();
+  if (view === 'compare') updateComparisonOptions();
 }
 document.querySelectorAll('[data-view],[data-go]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.view || el.dataset.go)));
 const theme = localStorage.getItem('qa-pulse-theme') || 'light';
@@ -151,6 +153,7 @@ async function refresh() {
     const latest = running || records[0]; $('#latest').className = latest ? 'card run-card' : 'card empty'; $('#latest').innerHTML = latest ? summary(latest) : 'Nenhuma execução ainda. Crie seu primeiro teste para começar.';
     if (current === 'execution') renderExecution();
     if (current === 'history') renderHistory();
+    if (current === 'compare') updateComparisonOptions();
   } catch (error) { $('#k6-status').textContent = `Não foi possível conectar ao servidor: ${error.message}`; $('#k6-badge').textContent = 'Indisponível'; $('#k6-badge').classList.add('bad'); }
 }
 refresh(); setInterval(refresh, 2000);
@@ -316,3 +319,55 @@ $('#script-confirm').addEventListener('click', async () => {
   catch (error) { $('#script-error').textContent = error.message; resetScriptPreview(); }
   finally { button.disabled = false; }
 });
+
+const baseSelect = $('#compare-base'), currentSelect = $('#compare-current');
+let comparisonSignature = '';
+function comparisonLabel(run) {
+  const config = run.config || {};
+  const date = new Date(run.startedAt);
+  const time = Number.isNaN(date.getTime()) ? 'Data indisponível' : date.toLocaleString('pt-BR');
+  const title = config.mode === 'script' ? `Script ${config.scriptName || 'sem nome'}` : `${config.method || 'HTTP'} ${config.url || 'destino não registrado'}`;
+  return `${time} · ${config.environment || 'ambiente não registrado'} · ${title} · ${run.status || 'status desconhecido'}`;
+}
+function updateComparisonOptions() {
+  const signature = JSON.stringify(records.map(r => [r.id, r.startedAt, r.status]));
+  if (signature === comparisonSignature) return;
+  comparisonSignature = signature;
+  for (const select of [baseSelect, currentSelect]) {
+    const old = select.value;
+    select.innerHTML = '<option value="">Selecione uma execução</option>' + records.map(r => `<option value="${esc(r.id)}">${esc(comparisonLabel(r))}</option>`).join('');
+    if (records.some(r => r.id === old)) select.value = old;
+  }
+  renderComparison();
+}
+baseSelect.addEventListener('change', renderComparison); currentSelect.addEventListener('change', renderComparison);
+function formatNumber(value, digits = 2) { return value == null ? 'Indisponível' : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: digits }).format(value); }
+function formatDelta(value, unit, digits = 2) { if (value == null) return 'Indisponível'; const prefix = value > 0 ? '+' : ''; return `${prefix}${formatNumber(value, digits)}${unit}`; }
+function thresholdList(items) {
+  if (items === null) return '<p>Resumo final indisponível.</p>';
+  if (!items.length) return '<p>Nenhum limite registrado no resumo.</p>';
+  return `<ul>${items.map(item => `<li>${esc(item.metric)} · ${esc(item.name)}: <strong>${item.ok === null ? 'Resultado indisponível' : item.ok ? 'Atingido' : 'Excedido'}</strong></li>`).join('')}</ul>`;
+}
+function contextCard(run, name) {
+  const c = run.config || {};
+  const script = c.mode === 'script';
+  const config = script ? `Script: ${esc(c.scriptName || 'não registrado')}<br>SHA-256: ${esc(c.scriptHash || 'não registrado')}<br>Destino declarado: ${esc(c.url || 'não registrado')}` : `Método: ${esc(c.method || 'não registrado')}<br>Destino: ${esc(c.url || 'não registrado')}<br>Carga: ${esc(c.vus ?? '—')} VUs · ${esc(c.duration ?? '—')} s no patamar · ${esc(c.ramp ?? '—')} s de rampa<br>Limites configurados: p95 &lt; ${esc(c.p95 ?? '—')} ms · erros ≤ ${esc(c.errorPct ?? '—')}%`;
+  return `<div class="card"><h2>${esc(name)}</h2><p class="detail-note">${esc(comparisonLabel(run))}</p><p class="detail-note">Sistema: ${esc(c.system || 'não registrado')}<br>Ambiente: ${esc(c.environment || 'não registrado')}<br>Produção: ${typeof c.production === 'boolean' ? (c.production ? 'Sim' : 'Não') : 'não registrado'}<br>${config}</p></div>`;
+}
+function renderComparison() {
+  const result = $('#compare-result'), help = $('#compare-help');
+  if (records.length < 2) { help.textContent = 'São necessárias ao menos duas execuções no histórico.'; result.replaceChildren(); return; }
+  if (!baseSelect.value || !currentSelect.value) { help.textContent = 'A diferença é calculada como comparação menos referência.'; result.replaceChildren(); return; }
+  if (baseSelect.value === currentSelect.value) { help.textContent = 'Selecione duas execuções diferentes.'; result.replaceChildren(); return; }
+  const base = records.find(r => r.id === baseSelect.value), current = records.find(r => r.id === currentSelect.value);
+  if (!base || !current) { help.textContent = 'Uma das execuções selecionadas não está mais disponível.'; result.replaceChildren(); return; }
+  const comparison = compareRuns(base, current); help.textContent = 'A diferença é calculada como comparação menos referência; a variação percentual usa a referência como base.';
+  const defs = [['p95', 'Latência p95', ' ms', 2], ['rps', 'Vazão média', ' req/s', 2], ['requests', 'Requisições', '', 0], ['errorPct', 'Taxa de erros', '%', 2], ['duration', 'Duração total observada', ' s', 2]];
+  const rows = defs.map(([key, label, unit, digits]) => {
+    const m = comparison.metrics[key], deltaUnit = key === 'errorPct' ? ' p.p.' : unit;
+    const show = value => value == null ? 'Indisponível' : `${formatNumber(value, digits)}${unit}`;
+    const relative = m.base === 0 && m.current != null ? 'não calculável (referência zero)' : m.percent == null ? 'indisponível' : formatDelta(m.percent, '%');
+    return `<tr><th scope="row">${label}</th><td>${show(m.base)}</td><td>${show(m.current)}</td><td>${formatDelta(m.delta, deltaUnit, digits)}<br><span class="hint">${relative}</span></td></tr>`;
+  }).join('');
+  result.innerHTML = `<div class="compare-context">${contextCard(base, 'Referência')}${contextCard(current, 'Comparação')}</div><div class="notice compare-warnings"><strong>Pontos para avaliar</strong><ul>${comparison.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div><div class="card form-card"><h2>Métricas finais</h2><p>Latência, vazão, requisições e erros vêm do resumo final do k6. A duração é o tempo observado entre início e encerramento no painel.</p><div class="compare-table-wrap"><table class="compare-table"><thead><tr><th scope="col">Métrica</th><th scope="col">Referência</th><th scope="col">Comparação</th><th scope="col">Diferença · variação</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="compare-context compare-thresholds"><div class="card form-card"><h2>Limites · referência</h2>${thresholdList(comparison.thresholds.base)}</div><div class="card form-card"><h2>Limites · comparação</h2>${thresholdList(comparison.thresholds.current)}</div></div>`;
+}
