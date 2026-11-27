@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createCatalog, previewAgent, resolveTarget, cleanUrl } from './catalog.mjs';
 import { createScripts, validateVariables } from './scripts-k6.mjs';
+import { createTestCatalog } from './saved-tests.mjs';
 import { dirname } from 'node:path';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -242,6 +243,8 @@ async function body(req, limit = 16384) {
 export function createServer({ pickFolder = selectFolder, outputDir = output } = {}) {
   let browsing = false;
   const scripts = createScripts(join(dirname(outputDir), 'scripts-k6'));
+  const tests = createTestCatalog(join(dirname(outputDir), 'testes.json'));
+  async function linkedTest(input, kind) { if (!input.testId) return {}; const test = await tests.get(input.testId); if (test.kind !== kind) throw new Error('O tipo de teste salvo não corresponde à execução.'); return { testId: test.id, testName: test.name }; }
   return http.createServer(async (req, res) => {
     try {
       const host = req.headers.host || '';
@@ -285,6 +288,25 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       }
       if (req.method === 'POST' && path === '/api/import/preview') return reply(res, 200, await previewAgent((await body(req)).folder));
       if (req.method === 'POST' && path === '/api/import/confirm') return reply(res, 200, await catalog.import((await body(req)).systems));
+      if (req.method === 'GET' && path === '/api/tests') return reply(res, 200, await tests.list());
+      if (req.method === 'POST' && path === '/api/tests/delete') return reply(res, 200, await tests.remove((await body(req)).id));
+      if (req.method === 'POST' && path === '/api/tests/save') {
+        const input = await body(req), source = input.settings || {};
+        if (!['http', 'script'].includes(input.kind)) throw new Error('Tipo de teste inválido.');
+        const resolved = source.systemId ? resolveTarget(await catalog.read(), { ...source, path: input.kind === 'script' ? '' : source.path }) : source;
+        const url = cleanUrl(resolved.url), environment = typeof resolved.environment === 'string' ? resolved.environment.trim() : '';
+        if (!environment || environment.length > 80 || typeof resolved.production !== 'boolean') throw new Error('Informe um ambiente válido.');
+        const target = source.systemId ? { systemId: resolved.systemId, environmentId: resolved.environmentId, ...(input.kind === 'http' ? { path: String(source.path || '') } : {}) } : { url, environment, production: resolved.production };
+        let settings;
+        if (input.kind === 'http') {
+          const config = validate({ ...resolved, productionConfirmation: 'PRODUÇÃO' });
+          settings = { ...target, method: config.method, vus: config.vus, duration: config.duration, ramp: config.ramp, p95: config.p95, errorPct: config.errorPct };
+        } else {
+          const script = await scripts.get(source.scriptId);
+          settings = { ...target, scriptId: script.id, scriptName: script.name, scriptHash: script.hash };
+        }
+        return reply(res, 200, await tests.save({ id: input.id, name: input.name, kind: input.kind, settings }));
+      }
       if (req.method === 'GET' && path === '/api/scripts') return reply(res, 200, await scripts.list());
       const scriptMatch = path.match(/^\/api\/scripts\/([0-9a-f-]{36})$/);
       if (req.method === 'GET' && scriptMatch) return reply(res, 200, await scripts.get(scriptMatch[1]));
@@ -301,10 +323,11 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         if (destination.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
         const variables = validateVariables(input.variables || []);
         variables.PULSE_BASE_URL = url;
-        const config = { mode: 'script', scriptName: script.name, scriptHash: script.hash, method: 'SCRIPT', url, environment, production: destination.production, ...(destination.systemId ? { system: destination.system, systemId: destination.systemId, environmentId: destination.environmentId } : {}) };
+        const link = await linkedTest(input, 'script');
+        const config = { ...link, mode: 'script', scriptName: script.name, scriptHash: script.hash, method: 'SCRIPT', url, environment, production: destination.production, ...(destination.systemId ? { system: destination.system, systemId: destination.systemId, environmentId: destination.environmentId } : {}) };
         return reply(res, 201, await start(config, null, { source: script.source, variables, outputDir }));
       }
-      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
+      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = { ...validate(input.systemId ? resolveTarget(await catalog.read(), input) : input), ...await linkedTest(input, 'http') }; const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
     } catch (error) { return reply(res, 400, { error: error.message }); }
