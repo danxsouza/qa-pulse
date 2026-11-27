@@ -38,7 +38,9 @@ Token, valores dos parâmetros de consulta, valores dos cabeçalhos e corpo são
 
 ## Scripts k6
 
-Em **Scripts k6**, importe um arquivo `.js` independente de até 128 KB, revise seu código, escolha o sistema e ambiente ou declare um destino avulso, informe variáveis e confirme que confia no script. Revise a prévia antes de executar. Os scripts ficam em `output/scripts-k6/` e o histórico registra nome e SHA-256 do conteúdo executado. O script mantém suas próprias opções de carga, duração e limites; os gráficos mostram as métricas HTTP disponíveis.
+Em **Novo teste**, escolha **Script k6** para escrever ou colar JavaScript, ou importar um arquivo `.js` independente de até 128 KB. Salve a versão do script, revise seu código, escolha o sistema e ambiente ou declare um destino avulso, informe variáveis e confirme que confia no script. Alterar o código exige salvar uma nova versão e revisar novamente. Revise a prévia antes de executar. Os scripts ficam em `output/scripts-k6/` e o histórico registra nome e SHA-256 do conteúdo executado. O script mantém suas próprias opções de carga, duração e limites; os gráficos mostram as métricas HTTP disponíveis.
+
+No modo **Visual**, use **Ver script gerado** e **Criar script editável** para partir da configuração HTTP. A conversão copia o código e a URL para o modo de script e transfere os dados da requisição para `PULSE_REQUEST`, uma variável temporária cujo valor não é salvo. O script usa `PULSE_BASE_URL` como destino. Alterações posteriores no código não atualizam o formulário visual; as duas configurações são independentes. Ao preparar novamente um teste salvo, preencha o valor de `PULSE_REQUEST` novamente quando necessário.
 
 A URL declarada é passada em `__ENV.PULSE_BASE_URL`, mas o painel não força o script a utilizá-la nem consegue identificar todos os destinos que ele acessará. A confirmação de produção depende do ambiente declarado. Execute apenas código confiável e revise também seus imports: o k6 pode acessar a rede, ler arquivos acessíveis e gerar arquivos. Somente o arquivo `.js` é copiado; dependências locais relativas e arquivos auxiliares não são importados.
 

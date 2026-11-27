@@ -58,6 +58,8 @@ function viewFromHash() {
 
 function navigate(view, { updateHash = true } = {}) {
   if (!validViews.has(view)) view = 'overview';
+  if (view === 'scripts') { view = 'new'; setCreationMode('script'); }
+  else if (view === 'new') setCreationMode('visual');
   current = view;
   document.querySelectorAll('.view').forEach(el => { el.hidden = el.id !== `view-${view}`; });
   document.querySelectorAll('.nav').forEach(el => {
@@ -74,9 +76,19 @@ function navigate(view, { updateHash = true } = {}) {
   if (view === 'history') renderHistory();
   if (view === 'systems') loadSystems();
   if (view === 'tests') loadTests();
-  if (view === 'scripts') loadScripts();
+  if (view === 'new') loadScripts();
   if (view === 'compare') updateComparisonOptions();
 }
+
+function setCreationMode(mode) {
+  const script = mode === 'script';
+  form.hidden = script;
+  $('#view-scripts').hidden = !script;
+  $('#mode-visual').setAttribute('aria-pressed', String(!script));
+  $('#mode-script').setAttribute('aria-pressed', String(script));
+}
+$('#mode-visual').addEventListener('click', () => setCreationMode('visual'));
+$('#mode-script').addEventListener('click', () => { setCreationMode('script'); loadScripts(); });
 
 window.addEventListener('hashchange', () => {
   const target = viewFromHash();
@@ -314,6 +326,56 @@ form.addEventListener('submit', event => {
   const checksSummary = [data.expectedStatus ? `status ${data.expectedStatus}` : '', data.expectedBody?.trim() ? 'trecho no corpo' : ''].filter(Boolean);
   $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${esc(data.vus)} VUs · ${esc(data.ramp)} s de rampa · ${esc(data.duration)} s no patamar</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%${checksSummary.length ? ` · verificações: ${esc(checksSummary.join(', '))}` : ''}</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Parâmetros de consulta</dt><dd>${queryNames.length ? `${queryNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
   previewBox.hidden = false; previewBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+
+async function generateScript() {
+  const data = Object.fromEntries(new FormData(form));
+  data.production = form.elements.production.checked;
+  data.queryParams = [...document.querySelectorAll('#query-fields .query-row')].map(row => ({ name: row.querySelector('.query-name').value, value: row.querySelector('.query-value').value }));
+  data.headers = [...document.querySelectorAll('#header-fields .header-row')].map(row => ({ name: row.querySelector('.header-name').value, value: row.querySelector('.header-value').value }));
+  return api('/api/scripts/from-http', post(data));
+}
+
+$('#show-generated-script').addEventListener('click', async () => {
+  $('#form-error').textContent = '';
+  try {
+    const generated = await generateScript();
+    $('#generated-script-source').textContent = generated.source;
+    $('#generated-script-preview').hidden = false;
+    $('#generated-script-preview').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (error) { $('#form-error').textContent = error.message; }
+});
+form.addEventListener('input', () => { $('#generated-script-preview').hidden = true; });
+form.addEventListener('change', () => { $('#generated-script-preview').hidden = true; });
+$('#edit-generated-script').addEventListener('click', async () => {
+  try {
+    if ($('#script-source').value && (!currentScript || $('#script-source').value !== currentScript.source)) {
+      const accepted = await confirmModal({ title: 'Substituir texto do editor?', message: 'O texto não salvo será perdido. O teste visual será preservado.', confirmText: 'Substituir' });
+      if (!accepted) return;
+    }
+    const generated = await generateScript();
+    $('#script-select').value = '';
+    currentScript = null;
+    loadedScriptTest = null;
+    updateTestContext('script');
+    $('#script-name').value = 'teste-gerado.js';
+    $('#script-source').value = generated.source;
+    scriptSystem.value = '';
+    updateScriptSystem();
+    scriptForm.elements.url.value = generated.target.url;
+    scriptForm.elements.environment.value = generated.target.environment;
+    scriptForm.elements.production.checked = generated.target.production;
+    updateScriptProduction();
+    $('#script-vars').replaceChildren();
+    addScriptVarRow('PULSE_REQUEST');
+    const input = $('#script-vars .var-value');
+    input.maxLength = 131072;
+    input.value = JSON.stringify(generated.request);
+    scriptForm.elements.trusted.checked = false;
+    resetScriptPreview();
+    setCreationMode('script');
+    $('#script-source').focus();
+  } catch (error) { $('#form-error').textContent = error.message; }
 });
 
 $('#confirm-run').addEventListener('click', async () => {
@@ -1669,6 +1731,7 @@ $('#script-import').addEventListener('submit', async event => {
   const error = $('#script-import-error');
   error.textContent = '';
   if (!file || !/\.js$/i.test(file.name) || file.size > 131072) { error.textContent = 'Selecione um arquivo .js de até 128 KB.'; return; }
+  if (hasUnsavedScript() && !await confirmModal({ title: 'Substituir texto do editor?', message: 'O texto não salvo será perdido.', confirmText: 'Substituir' })) return;
   try {
     const saved = await api('/api/scripts/import', post({ name: file.name, source: await file.text() }));
     event.target.reset();
@@ -1682,17 +1745,56 @@ async function showScript() {
   resetScriptPreview();
   currentScript = null;
   scriptForm.elements.trusted.checked = false;
-  $('#script-source').textContent = 'Selecione um script para visualizar.';
+  $('#script-source').value = '';
   const id = $('#script-select').value;
   if (!id) return;
   try {
     const script = await api(`/api/scripts/${id}`);
     if ($('#script-select').value !== id) return;
     currentScript = script;
-    $('#script-source').textContent = script.source;
+    $('#script-source').value = script.source;
+    $('#script-name').value = script.name;
   } catch (error) { $('#script-error').textContent = error.message; }
 }
-$('#script-select').addEventListener('change', showScript);
+function hasUnsavedScript() {
+  const source = $('#script-source').value;
+  return Boolean(source && (!currentScript || source !== currentScript.source || $('#script-name').value.trim() !== currentScript.name));
+}
+$('#script-select').addEventListener('change', async () => {
+  if (hasUnsavedScript() && !await confirmModal({ title: 'Substituir texto do editor?', message: 'O texto não salvo será perdido.', confirmText: 'Substituir' })) {
+    $('#script-select').value = currentScript?.id || '';
+    return;
+  }
+  await showScript();
+});
+
+function invalidateScriptReview() {
+  scriptForm.elements.trusted.checked = false;
+  resetScriptPreview();
+}
+$('#script-source').addEventListener('input', invalidateScriptReview);
+$('#script-name').addEventListener('input', invalidateScriptReview);
+$('#new-script').addEventListener('click', async () => {
+  if (hasUnsavedScript() && !await confirmModal({ title: 'Criar novo script?', message: 'O texto não salvo será perdido.', confirmText: 'Criar novo' })) return;
+  $('#script-select').value = '';
+  currentScript = null;
+  loadedScriptTest = null;
+  updateTestContext('script');
+  $('#script-name').value = 'novo-teste.js';
+  $('#script-source').value = '';
+  invalidateScriptReview();
+  $('#script-source').focus();
+});
+$('#save-script-source').addEventListener('click', async () => {
+  $('#script-error').textContent = '';
+  try {
+    const saved = await api('/api/scripts/import', post({ name: $('#script-name').value.trim(), source: $('#script-source').value }));
+    await loadScripts();
+    $('#script-select').value = saved.id;
+    await showScript();
+    notify('Nova versão do script salva. Revise o código antes de executar.');
+  } catch (error) { $('#script-error').textContent = error.message; }
+});
 
 function updateScriptProduction() {
   const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value);
@@ -1728,7 +1830,7 @@ const addScriptVarRow = (initialName = '') => addKeyValueRow($('#script-vars'), 
   nameClass: 'var-name',
   namePlaceholder: 'Ex.: API_TOKEN',
   valueClass: 'var-value',
-  maxLen: 4096,
+  maxLen: initialName.toUpperCase() === 'PULSE_REQUEST' ? 131072 : 4096,
   limitMessage: 'O limite é de 20 variáveis.',
   initialName,
   defaultType: 'password',
@@ -1742,6 +1844,7 @@ $('#add-script-var').addEventListener('click', () => addScriptVarRow());
 scriptForm.addEventListener('submit', event => {
   event.preventDefault(); $('#script-error').textContent = '';
   if (!currentScript || currentScript.id !== $('#script-select').value) { $('#script-error').textContent = 'Selecione e revise um script.'; return; }
+  if ($('#script-source').value !== currentScript.source || $('#script-name').value.trim() !== currentScript.name) { $('#script-error').textContent = 'Salve a nova versão do script antes de revisar a execução.'; return; }
   const data = Object.fromEntries(new FormData(scriptForm));
   data.hash = currentScript.hash;
   if (loadedScriptTest) data.testId = loadedScriptTest.id;
@@ -1879,6 +1982,10 @@ function testSettings(formElement, kind) {
 }
 
 async function saveTest(kind) {
+  if (kind === 'script' && (!currentScript || hasUnsavedScript())) {
+    $('#script-error').textContent = 'Salve a versão atual do script antes de salvar o teste no catálogo.';
+    return;
+  }
   const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
   const formElement = kind === 'http' ? form : scriptForm;
   const name = await promptModal({ title: item ? 'Atualizar teste no catálogo' : 'Salvar teste no catálogo', message: 'Apenas a configuração e os nomes das chaves são salvos. Valores sensíveis não são gravados.', inputLabel: 'Nome do teste', initialValue: item?.name || '', confirmText: 'Salvar' });

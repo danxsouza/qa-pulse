@@ -80,14 +80,15 @@ export function validateRequest(input, method) {
   return { headers, body: jsonBody.trim() ? jsonBody : null, ...(query ? { query } : {}) };
 }
 
-export function scriptFor(c) {
+export function scriptFor(c, { editable = false } = {}) {
   const checks = [];
   if (c.expectedStatus) checks.push(`"status HTTP esperado": r => r.status === ${c.expectedStatus}`);
   if (c.expectedBody) checks.push(`"corpo contém trecho esperado": r => typeof r.body === "string" && r.body.includes(${JSON.stringify(c.expectedBody)})`);
-  const call = `request.query ? http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)} + "?" + request.query, request.body, { headers: request.headers, redirects: 0 }) : http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}, request.body, { headers: request.headers, redirects: 0 })`;
+  const url = editable ? '__ENV.PULSE_BASE_URL' : JSON.stringify(c.url);
+  const call = `request.query ? http.request(${JSON.stringify(c.method)}, ${url} + "?" + request.query, request.body, { headers: request.headers, redirects: 0 }) : http.request(${JSON.stringify(c.method)}, ${url}, request.body, { headers: request.headers, redirects: 0 })`;
   const imports = checks.length ? `import http from 'k6/http';\nimport { check } from 'k6';\n` : `import http from 'k6/http';\n`;
   const exec = checks.length ? `const res = ${call}; check(res, { ${checks.join(', ')} });` : `${call};`;
-  return `${imports}export const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nconst request = JSON.parse(__ENV.QA_PULSE_REQUEST || '{}');\nexport default function () { ${exec} }\n`;
+  return `${imports}export const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } }, null, editable ? 2 : 0)};\nconst request = JSON.parse(__ENV.${editable ? 'PULSE_REQUEST' : 'QA_PULSE_REQUEST'} || '{}');\nexport default function () { ${exec} }\n`;
 }
 function k6Status() {
   const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
@@ -504,7 +505,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       if (req.method === 'GET' && scriptMatch) return reply(res, 200, await scripts.get(scriptMatch[1]));
       if (req.method === 'POST' && path === '/api/scripts/import') return reply(res, 201, await scripts.add(await body(req, 270000)));
       if (req.method === 'POST' && path === '/api/scripts/run') {
-        const input = await body(req);
+        const input = await body(req, 270000);
         if (input.trusted !== true) throw new Error('Confirme que revisou e confia no script.');
         const script = await scripts.get(input.scriptId);
         if (input.hash !== script.hash) throw new Error('O script mudou. Revise-o novamente antes de executar.');
@@ -518,6 +519,13 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         const link = await linkedTest(input, 'script');
         const config = { ...link, mode: 'script', scriptName: script.name, scriptHash: script.hash, method: 'SCRIPT', url, environment, production: destination.production, ...(destination.systemId ? { system: destination.system, systemId: destination.systemId, environmentId: destination.environmentId } : {}) };
         return reply(res, 201, await start(config, null, { source: script.source, variables, outputDir }));
+      }
+      if (req.method === 'POST' && path === '/api/scripts/from-http') {
+        const input = await body(req, 270000);
+        const target = input.systemId ? resolveTarget(await catalog.read(), input) : input;
+        const config = validate({ ...target, productionConfirmation: 'PRODUÇÃO' });
+        const request = validateRequest(input, config.method);
+        return reply(res, 200, { source: scriptFor(config, { editable: true }), request, target: { url: config.url, environment: config.environment, production: config.production } });
       }
       if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = { ...validate(input.systemId ? resolveTarget(await catalog.read(), input) : input), ...await linkedTest(input, 'http') }; const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
