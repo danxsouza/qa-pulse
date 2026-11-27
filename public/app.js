@@ -1,28 +1,120 @@
-import { compareRuns, analyzeStability } from './comparison.js';
+import { compareRuns, analyzeStability, metricsOf } from './comparison.js';
+
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const titles = { overview: 'Visão geral', systems: 'Sistemas', tests: 'Catálogo de testes', scripts: 'Scripts k6', compare: 'Comparar', new: 'Novo teste', execution: 'Execução', history: 'Histórico' };
-let current = 'overview', selected = null, running = null, records = [];
-function navigate(view) {
+const titles = {
+  overview: 'Visão geral',
+  systems: 'Sistemas',
+  tests: 'Catálogo de testes',
+  scripts: 'Scripts k6',
+  compare: 'Comparar',
+  new: 'Novo teste',
+  execution: 'Execução',
+  history: 'Histórico'
+};
+const validViews = new Set(Object.keys(titles));
+
+let current = 'overview';
+let selected = null;
+let running = null;
+let records = [];
+let systems = [];
+let editing = null;
+let preview = [];
+let scriptFiles = [];
+let currentScript = null;
+let pendingScript = null;
+let savedTests = [];
+let loadedHttpTest = null;
+let loadedScriptTest = null;
+let pendingRequest = null;
+let comparePick = [];
+let comparisonSignature = '';
+let lastLatestSig = '';
+let lastExecSig = '';
+let lastHistorySig = '';
+let lastHistoryTestsFilterSig = '';
+let lastOverviewSig = '';
+let lastK6Sig = '';
+let fieldUid = 0;
+const expandedHistoryIds = new Set();
+
+const form = $('#form');
+const previewBox = $('#request-preview');
+const systemSelect = $('#run-system');
+const environmentSelect = $('#run-environment');
+const routeSelect = $('#run-route');
+const scriptForm = $('#script-form');
+const scriptSystem = $('#script-system');
+const scriptEnv = $('#script-environment');
+const baseSelect = $('#compare-base');
+const currentSelect = $('#compare-current');
+
+function viewFromHash() {
+  const raw = window.location.hash.replace(/^#/, '').trim();
+  return validViews.has(raw) ? raw : 'overview';
+}
+
+function navigate(view, { updateHash = true } = {}) {
+  if (!validViews.has(view)) view = 'overview';
   current = view;
   document.querySelectorAll('.view').forEach(el => { el.hidden = el.id !== `view-${view}`; });
-  document.querySelectorAll('.nav').forEach(el => { el.classList.toggle('active', el.dataset.view === view); });
+  document.querySelectorAll('.nav').forEach(el => {
+    const active = el.dataset.view === view;
+    el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
   $('#header-title').textContent = titles[view];
-  if (view === 'execution') renderExecution();
+  if (updateHash && window.location.hash !== `#${view}`) {
+    window.location.hash = view;
+  }
+  if (view === 'execution') renderExecution({ force: true });
   if (view === 'history') renderHistory();
   if (view === 'systems') loadSystems();
   if (view === 'tests') loadTests();
   if (view === 'scripts') loadScripts();
   if (view === 'compare') updateComparisonOptions();
 }
+
+window.addEventListener('hashchange', () => {
+  const target = viewFromHash();
+  if (target !== current) navigate(target, { updateHash: false });
+});
+
 document.querySelectorAll('[data-view],[data-go]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.view || el.dataset.go)));
-const theme = localStorage.getItem('qa-pulse-theme') || 'light';
-document.documentElement.dataset.theme = theme;
-$('#theme').addEventListener('click', () => { const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; document.documentElement.dataset.theme = next; localStorage.setItem('qa-pulse-theme', next); });
-const form = $('#form');
+
+const savedTheme = localStorage.getItem('qa-pulse-theme') || 'light';
+document.documentElement.dataset.theme = savedTheme;
+
+function updateThemeButton() {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const label = $('#theme-label');
+  const btn = $('#theme');
+  if (label) label.textContent = isDark ? 'Escuro' : 'Claro';
+  if (btn) {
+    btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+    btn.setAttribute('aria-label', isDark ? 'Tema escuro ativo. Alternar para tema claro' : 'Tema claro ativo. Alternar para tema escuro');
+  }
+}
+
+$('#theme').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('qa-pulse-theme', next);
+  updateThemeButton();
+});
+
 form.elements.production.addEventListener('change', updateProduction);
-async function api(path, options) { const response = await fetch(path, options); const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.'); return result; }
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.');
+  return result;
+}
 const post = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
 const appDialog = $('#app-dialog');
 const dialogTitle = $('#dialog-title');
 const dialogMessage = $('#dialog-message');
@@ -32,6 +124,7 @@ const dialogInput = $('#dialog-input');
 const dialogCancel = $('#dialog-cancel');
 const dialogConfirm = $('#dialog-confirm');
 let toastTimer = null;
+
 function notify(message, isError = false) {
   const toast = $('#app-toast');
   toast.textContent = message;
@@ -40,6 +133,7 @@ function notify(message, isError = false) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
 }
+
 function openDialog({ title, message = '', inputLabel = '', initialValue = null, confirmText = 'Confirmar', danger = false }) {
   return new Promise(resolve => {
     const hasInput = initialValue !== null;
@@ -74,16 +168,31 @@ function openDialog({ title, message = '', inputLabel = '', initialValue = null,
     else dialogConfirm.focus();
   });
 }
+
 const confirmModal = opts => openDialog({ ...opts, initialValue: null });
 const promptModal = opts => openDialog({ ...opts, initialValue: opts.initialValue ?? '' });
-let pendingRequest = null;
-const previewBox = $('#request-preview');
+
 const loadPresets = {
   smoke: { vus: 1, duration: 5, ramp: 0 },
   padrao: { vus: 10, duration: 30, ramp: 5 },
   estresse: { vus: 50, duration: 60, ramp: 15 },
   pico: { vus: 100, duration: 30, ramp: 5 }
 };
+
+function updateLoadSummary() {
+  const box = $('#load-profile-summary');
+  if (!box) return;
+  const vus = Number(form.elements.vus.value);
+  const duration = Number(form.elements.duration.value);
+  const ramp = Number(form.elements.ramp.value);
+  if (!Number.isFinite(vus) || vus < 1 || !Number.isFinite(duration) || duration < 1 || !Number.isFinite(ramp) || ramp < 0) {
+    box.textContent = 'Informe valores válidos para calcular o tempo total estimado.';
+    return;
+  }
+  const total = ramp + duration;
+  box.innerHTML = `Tempo total estimado: <strong>${total} s</strong> (${ramp} s de subida → ${duration} s no patamar com <strong>${vus} VU${vus === 1 ? '' : 's'}</strong>)`;
+}
+
 function syncPresetButtons() {
   const vus = Number(form.elements.vus.value), duration = Number(form.elements.duration.value), ramp = Number(form.elements.ramp.value);
   document.querySelectorAll('.preset-btn').forEach(btn => {
@@ -91,10 +200,13 @@ function syncPresetButtons() {
     const active = Boolean(preset && preset.vus === vus && preset.duration === duration && preset.ramp === ramp);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
+  updateLoadSummary();
 }
+
 function invalidatePreview() { pendingRequest = null; previewBox.hidden = true; syncPresetButtons(); }
 form.addEventListener('input', invalidatePreview);
 form.addEventListener('change', invalidatePreview);
+
 document.querySelectorAll('.preset-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const preset = loadPresets[btn.dataset.preset];
@@ -105,22 +217,56 @@ document.querySelectorAll('.preset-btn').forEach(btn => {
     invalidatePreview();
   });
 });
+
 function updateBodyAvailability() {
   const available = ['POST', 'PUT', 'PATCH'].includes(form.elements.method.value);
   form.elements.jsonBody.disabled = !available;
   $('#json-body-label').hidden = !available;
 }
 form.elements.method.addEventListener('change', updateBodyAvailability);
-updateBodyAvailability();
-function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage, initialName = '' }) {
-  if (container.children.length >= 20) { $('#form-error').textContent = limitMessage; return; }
-  const row = document.createElement('div');
-  row.className = `header-row ${rowClass}`;
-  row.innerHTML = `<label>${nameLabel}<input class="${nameClass}" maxlength="100" ${patternAttr} required placeholder="${namePlaceholder}" value="${esc(initialName)}"></label><label>Valor<input class="${valueClass}" type="password" maxlength="${maxLen}" autocomplete="off" required></label><button type="button" class="button subtle">Remover</button>`;
-  row.querySelector('button').addEventListener('click', () => { row.remove(); invalidatePreview(); });
-  container.append(row);
-  invalidatePreview();
+
+const tokenToggleBtn = $('#toggle-token-visibility');
+function setTokenVisibility(visible) {
+  form.elements.token.type = visible ? 'text' : 'password';
+  tokenToggleBtn.textContent = visible ? 'Ocultar' : 'Mostrar';
+  tokenToggleBtn.setAttribute('aria-pressed', visible ? 'true' : 'false');
 }
+tokenToggleBtn.addEventListener('click', () => setTokenVisibility(form.elements.token.type === 'password'));
+
+$('#format-json-btn').addEventListener('click', () => {
+  $('#form-error').textContent = '';
+  const raw = form.elements.jsonBody.value.trim();
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw);
+    form.elements.jsonBody.value = JSON.stringify(parsed, null, 2);
+    invalidatePreview();
+  } catch {
+    $('#form-error').textContent = 'O corpo precisa conter JSON válido.';
+    form.elements.jsonBody.focus();
+  }
+});
+
+function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage, initialName = '', defaultType = 'password', valueRequired = true, onChange = invalidatePreview, errorTarget = '#form-error' }) {
+  if (container.children.length >= 20) { $(errorTarget).textContent = limitMessage; return; }
+  const uid = `kv-val-${++fieldUid}`;
+  const row = document.createElement('div');
+  row.className = `header-row ${rowClass}`.trim();
+  const isVisible = defaultType === 'text';
+  row.innerHTML = `<label>${nameLabel}<input class="${nameClass}" maxlength="100" ${patternAttr} required placeholder="${namePlaceholder}" value="${esc(initialName)}"></label><div class="field-block"><label for="${uid}">Valor</label><div class="input-action-wrap"><input id="${uid}" class="${valueClass}" type="${defaultType}" maxlength="${maxLen}" autocomplete="off" ${valueRequired ? 'required' : ''}><button type="button" class="button subtle icon-toggle toggle-secret-btn" aria-label="Mostrar ou ocultar valor" aria-pressed="${isVisible ? 'true' : 'false'}">${isVisible ? 'Ocultar' : 'Mostrar'}</button></div></div><button type="button" class="button subtle remove-row-btn">Remover</button>`;
+  const valInput = row.querySelector(`.${valueClass}`);
+  const toggleBtn = row.querySelector('.toggle-secret-btn');
+  toggleBtn.addEventListener('click', () => {
+    const show = valInput.type === 'password';
+    valInput.type = show ? 'text' : 'password';
+    toggleBtn.textContent = show ? 'Ocultar' : 'Mostrar';
+    toggleBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  });
+  row.querySelector('.remove-row-btn').addEventListener('click', () => { row.remove(); onChange(); });
+  container.append(row);
+  onChange();
+}
+
 const addQueryRow = (initialName = '') => addKeyValueRow($('#query-fields'), {
   rowClass: 'query-row',
   nameLabel: 'Nome do parâmetro',
@@ -130,8 +276,10 @@ const addQueryRow = (initialName = '') => addKeyValueRow($('#query-fields'), {
   valueClass: 'query-value',
   maxLen: 2048,
   limitMessage: 'O limite é de 20 parâmetros de consulta.',
-  initialName
+  initialName,
+  defaultType: 'text'
 });
+
 const addHeaderRow = (initialName = '') => addKeyValueRow($('#header-fields'), {
   rowClass: '',
   nameLabel: 'Nome do cabeçalho',
@@ -140,10 +288,13 @@ const addHeaderRow = (initialName = '') => addKeyValueRow($('#header-fields'), {
   valueClass: 'header-value',
   maxLen: 4096,
   limitMessage: 'O limite é de 20 cabeçalhos.',
-  initialName
+  initialName,
+  defaultType: 'password'
 });
+
 $('#add-query').addEventListener('click', () => addQueryRow());
 $('#add-header').addEventListener('click', () => addHeaderRow());
+
 form.addEventListener('submit', event => {
   event.preventDefault(); $('#form-error').textContent = '';
   const data = Object.fromEntries(new FormData(form));
@@ -163,18 +314,53 @@ form.addEventListener('submit', event => {
   $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${esc(data.vus)} VUs · ${esc(data.ramp)} s de rampa · ${esc(data.duration)} s no patamar</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%${checksSummary.length ? ` · verificações: ${esc(checksSummary.join(', '))}` : ''}</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Parâmetros de consulta</dt><dd>${queryNames.length ? `${queryNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
   previewBox.hidden = false; previewBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 });
+
 $('#confirm-run').addEventListener('click', async () => {
   if (!pendingRequest) return;
   const button = $('#confirm-run'); button.disabled = true; $('#form-error').textContent = '';
   try {
     running = await api('/api/run', post(pendingRequest)); selected = running;
-    form.elements.token.value = ''; form.elements.jsonBody.value = ''; $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+    form.elements.token.value = ''; setTokenVisibility(false); form.elements.jsonBody.value = '';
+    $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
     navigate('execution'); await refresh();
   } catch (error) { $('#form-error').textContent = error.message; invalidatePreview(); $('#form-error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   finally { button.disabled = false; }
 });
-$('#stop').addEventListener('click', async () => { $('#stop').disabled = true; try { await api('/api/stop', post({})); } catch (error) { notify(error.message, true); } finally { $('#stop').disabled = false; } });
-function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, danger = false, formatTick = t => `${t}s` }) {
+
+$('#stop').addEventListener('click', async () => {
+  $('#stop').disabled = true;
+  try { await api('/api/stop', post({})); }
+  catch (error) { notify(error.message, true); }
+  finally { $('#stop').disabled = false; }
+});
+
+function statusBadgeClass(status) {
+  if (status === 'concluído') return 'ok';
+  if (status === 'executando') return 'live';
+  if (status === 'limites excedidos') return 'warn';
+  if (status === 'falhou') return 'bad';
+  return 'neutral';
+}
+
+function methodBadgeClass(method, isScript = false) {
+  if (isScript) return 'method-script';
+  const m = String(method || '').toUpperCase();
+  if (m === 'POST') return 'method-post';
+  if (m === 'PUT' || m === 'PATCH') return 'method-put';
+  if (m === 'DELETE') return 'method-delete';
+  return 'method-get';
+}
+
+function formatRunTitle(run) {
+  const c = run.config || {};
+  if (c.mode === 'script') {
+    return `<span class="method-badge method-script">SCRIPT</span><span class="run-title-text">${esc(c.scriptName || 'Script k6')}</span><span class="url-text run-declared-url">destino declarado: ${esc(c.url || '')}</span>`;
+  }
+  const method = String(c.method || 'HTTP').toUpperCase();
+  return `<span class="method-badge ${methodBadgeClass(method)}">${esc(method)}</span><span class="url-text">${esc(c.url || '')}</span>`;
+}
+
+function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, thresholdLabel = null, primaryLegend = '', secondaryLegend = '', danger = false, formatTick = t => `${t}s` }) {
   const left = 6, top = 10, width = 308, height = 88, bottomY = top + height;
   if (!points.length) {
     return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
@@ -183,6 +369,13 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
   const maxVal = Math.max(...points.map(p => p.v), threshold ?? 0, 1);
   const xFor = t => (left + ((t - minT) / spanT) * width).toFixed(1);
   const yFor = (v, max) => (top + height - (Math.max(0, v) / max) * height).toFixed(1);
+  const gridMarkup = [0.25, 0.5, 0.75]
+    .map(ratio => {
+      const y = (top + height * ratio).toFixed(1);
+      return `<line class="chart-grid" x1="${left}" y1="${y}" x2="${left + width}" y2="${y}" />`;
+    })
+    .join('');
+
   let lineCoords, areaCoords, dotMarkup;
   if (points.length === 1) {
     const y = yFor(points[0].v, maxVal);
@@ -203,11 +396,19 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
       : secondaryPoints.map(p => `${xFor(p.t)},${yFor(p.v, maxSec)}`).join(' ');
     secondaryMarkup = `<polyline class="chart-line-secondary" points="${secCoords}" />`;
   }
-  const thresholdMarkup = threshold != null && Number.isFinite(threshold)
-    ? `<line class="chart-threshold" x1="${left}" y1="${yFor(threshold, maxVal)}" x2="${left + width}" y2="${yFor(threshold, maxVal)}" />`
+  let thresholdMarkup = '';
+  if (threshold != null && Number.isFinite(threshold)) {
+    const ty = Number(yFor(threshold, maxVal));
+    const labelY = Math.max(top + 9, ty - 3).toFixed(1);
+    const tLabel = thresholdLabel ? `Limite: ${thresholdLabel}` : `Limite: ${threshold}`;
+    thresholdMarkup = `<line class="chart-threshold" x1="${left}" y1="${ty.toFixed(1)}" x2="${left + width}" y2="${ty.toFixed(1)}" /><text class="chart-threshold-label" x="${left + width}" y="${labelY}" text-anchor="end">${esc(tLabel)}</text>`;
+  }
+  const legendMarkup = secondaryPoints.length
+    ? `<div class="chart-legend"><span class="legend-item"><span class="legend-swatch solid" aria-hidden="true"></span>${esc(primaryLegend || 'Principal')}</span><span class="legend-item"><span class="legend-swatch dashed" aria-hidden="true"></span>${esc(secondaryLegend || 'Secundário')}</span></div>`
     : '';
-  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title><line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg></figure>`;
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
 }
+
 function renderCharts(run) {
   if (!Array.isArray(run.series) || !run.series.length) {
     return run.status === 'executando' ? '<p class="detail-note">Coletando pontos para os gráficos em tempo real...</p>' : '';
@@ -223,10 +424,36 @@ function renderCharts(run) {
   const errPoints = run.series.map(p => ({ t: p.t, v: p.errorPct }));
   const lastErr = errPoints[errPoints.length - 1]?.v ?? 0;
   const errDanger = errPoints.some(p => p.v > run.config.errorPct) || run.metrics.errors > 0;
-  return `<div class="charts">${svgChart({ title: 'Latência p95', caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite < ${run.config.p95} ms`, latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`, points: p95Points, threshold: run.config.p95, danger: p95Danger })}${svgChart({ title: 'Vazão e VUs', caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`, latestLabel: `${lastRps.toFixed(1)} req/s`, points: rpsPoints, secondaryPoints: vuPoints })}${svgChart({ title: 'Erros HTTP', caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite ≤ ${run.config.errorPct}%`, latestLabel: `${lastErr.toFixed(1)}%`, points: errPoints, threshold: run.config.errorPct, danger: errDanger })}</div>`;
+  return `<div class="charts">${svgChart({
+    title: 'Latência p95',
+    caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite < ${run.config.p95} ms`,
+    latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`,
+    points: p95Points,
+    threshold: run.config.p95,
+    thresholdLabel: run.config.p95 != null ? `${run.config.p95} ms` : null,
+    danger: p95Danger
+  })}${svgChart({
+    title: 'Vazão e VUs',
+    caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`,
+    latestLabel: `${lastRps.toFixed(1)} req/s`,
+    points: rpsPoints,
+    secondaryPoints: vuPoints,
+    primaryLegend: 'Vazão (req/s)',
+    secondaryLegend: 'VUs ativos'
+  })}${svgChart({
+    title: 'Erros HTTP',
+    caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite ≤ ${run.config.errorPct}%`,
+    latestLabel: `${lastErr.toFixed(1)}%`,
+    points: errPoints,
+    threshold: run.config.errorPct,
+    thresholdLabel: run.config.errorPct != null ? `${run.config.errorPct}%` : null,
+    danger: errDanger
+  })}</div>`;
 }
+
 const statusHints = { erro_rede: 'Erro de rede / timeout', '200': '200 OK', '201': '201 Created', '204': '204 No Content', '400': '400 Bad Request', '401': '401 Não autorizado', '403': '403 Proibido', '404': '404 Não encontrado', '422': '422 Inválido', '429': '429 Rate limit', '500': '500 Erro interno', '502': '502 Bad Gateway', '503': '503 Indisponível', '504': '504 Gateway Timeout' };
-const stabilityMeta = { 'estável': { label: 'Estável', cls: '' }, 'instável': { label: 'Instável', cls: 'warn' }, 'regressão': { label: 'Regressão', cls: 'bad' }, 'dados insuficientes': { label: 'Dados insuficientes', cls: '' } };
+const stabilityMeta = { 'estável': { label: 'Estável', cls: 'ok' }, 'instável': { label: 'Instável', cls: 'warn' }, 'regressão': { label: 'Regressão', cls: 'bad' }, 'dados insuficientes': { label: 'Dados insuficientes', cls: 'neutral' } };
+
 function renderDiagnostics(run) {
   const statusEntries = Object.entries(run.statusCounts || {}).sort(([a], [b]) => a.localeCompare(b));
   const checkEntries = Object.entries(run.checks || {});
@@ -239,6 +466,7 @@ function renderDiagnostics(run) {
   const checkChips = checkEntries.length ? `<div><div class="diag-title">Verificações (Checks)</div><div class="diag-chips">${checkEntries.map(([name, c]) => `<span class="diag-chip ${c.fails > 0 ? 'bad' : ''}"><strong>${esc(name)}</strong> ${Number(c.passes).toLocaleString('pt-BR')} ok · ${Number(c.fails).toLocaleString('pt-BR')} falha(s)</span>`).join('')}</div></div>` : '';
   return `<div class="diagnostics-box stack">${statusChips}${checkChips}</div>`;
 }
+
 function renderProgress(run) {
   if (run.status !== 'executando') return '';
   const startedMs = Date.parse(run.startedAt);
@@ -252,7 +480,8 @@ function renderProgress(run) {
   const clamped = Math.min(elapsedSec, totalSec);
   return `<div class="run-progress"><div class="progress-head"><span><strong>${esc(phase)}</strong></span><span class="hint">${elapsedSec}s / ${totalSec}s</span></div><progress class="progress-bar" max="${totalSec}" value="${clamped}"></progress></div>`;
 }
-function summary(run, { actions = true } = {}) {
+
+function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   const metrics = run.summary?.metrics || {};
   const duration = metrics.http_req_duration;
   const failed = metrics.http_req_failed;
@@ -265,13 +494,139 @@ function summary(run, { actions = true } = {}) {
   const errors = finalRate != null ? finalRate * 100 : run.metrics.requests ? run.metrics.errors / run.metrics.requests * 100 : null;
   const requests = finalRequests ?? run.metrics.requests;
   const rps = finalRps ?? run.metrics.rps;
-  const badge = ['falhou', 'limites excedidos'].includes(run.status) ? 'bad' : '';
+  const badgeClass = statusBadgeClass(run.status);
   const reportActions = actions
     ? `<div class="run-report-actions"><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a>` : ''}</div>`
     : '';
-  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}${renderDiagnostics(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  const chartsHtml = renderCharts(run);
+  const diagHtml = renderDiagnostics(run);
+  const visualDetails = collapsibleCharts
+    ? (chartsHtml || diagHtml ? `<details class="run-details" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary>Gráficos e diagnóstico da execução</summary><div class="run-details-body">${chartsHtml}${diagHtml}</div></details>` : '')
+    : `${chartsHtml}${diagHtml}`;
+
+  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
-function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
+
+function runSignature(run) {
+  if (!run) return 'none';
+  const m = run.metrics || {};
+  const sLen = Array.isArray(run.series) ? run.series.length : 0;
+  const lastS = sLen ? run.series[sLen - 1] : null;
+  const sc = run.statusCounts ? JSON.stringify(run.statusCounts) : '';
+  const ch = run.checks ? JSON.stringify(run.checks) : '';
+  return [
+    run.id,
+    run.status,
+    run.endedAt || '',
+    m.requests ?? '',
+    m.errors ?? '',
+    m.rps ?? '',
+    m.p95 ?? '',
+    m.vus ?? '',
+    sLen,
+    lastS ? `${lastS.t}:${lastS.rps}:${lastS.p95}:${lastS.errorPct}:${lastS.vus}` : '',
+    run.k6Report ? '1' : '0',
+    run.message || '',
+    sc,
+    ch
+  ].join('|');
+}
+
+function renderExecution({ force = false } = {}) {
+  const run = running || selected;
+  $('#stop').hidden = !running;
+  const sig = runSignature(run);
+  if (!force && sig === lastExecSig) return;
+  lastExecSig = sig;
+  const area = $('#execution-content');
+  area.className = run ? 'card run-card' : 'card empty';
+  area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.';
+}
+
+function setNavCount(selector, count) {
+  const el = $(selector);
+  if (!el) return;
+  el.textContent = count;
+  el.hidden = count === 0;
+}
+
+function updateOverviewDashboard() {
+  setNavCount('#nav-count-tests', savedTests.length);
+  setNavCount('#nav-count-scripts', scriptFiles.length);
+  setNavCount('#nav-count-systems', systems.length);
+  setNavCount('#nav-count-history', records.length);
+
+  const sig = [
+    records.length,
+    records[0]?.id || '',
+    records[0]?.status || '',
+    records.slice(0, 10).map(r => `${r.id}:${r.status}`).join(','),
+    savedTests.map(t => `${t.id}:${t.name}`).join(','),
+    systems.length,
+    scriptFiles.length
+  ].join('|');
+  if (sig === lastOverviewSig) return;
+  lastOverviewSig = sig;
+
+  $('#kpi-total-runs').textContent = records.length.toLocaleString('pt-BR');
+  $('#kpi-last-run-time').textContent = records[0]
+    ? `Última: ${new Date(records[0].startedAt).toLocaleString('pt-BR')}`
+    : 'Nenhuma execução';
+
+  const evaluated = records.filter(r => ['concluído', 'limites excedidos', 'falhou'].includes(r.status));
+  const passed = evaluated.filter(r => r.status === 'concluído').length;
+  if (!evaluated.length) {
+    $('#kpi-pass-rate').textContent = '—';
+    $('#kpi-pass-detail').textContent = 'Sem execuções finalizadas';
+  } else {
+    const rate = (passed / evaluated.length) * 100;
+    $('#kpi-pass-rate').textContent = `${rate.toFixed(0)}%`;
+    $('#kpi-pass-detail').textContent = `${passed} de ${evaluated.length} dentro dos limites`;
+  }
+
+  const recentP95 = records
+    .slice(0, 10)
+    .map(r => metricsOf(r).p95 ?? (typeof r.metrics?.p95 === 'number' ? r.metrics.p95 : null))
+    .filter(v => v != null && Number.isFinite(v));
+  if (!recentP95.length) {
+    $('#kpi-avg-p95').textContent = '—';
+    $('#kpi-p95-detail').textContent = 'Aguardando amostras de latência';
+  } else {
+    const avg = recentP95.reduce((sum, val) => sum + val, 0) / recentP95.length;
+    $('#kpi-avg-p95').textContent = `${avg.toFixed(0)} ms`;
+    $('#kpi-p95-detail').textContent = `Média das últimas ${recentP95.length} execução(ões)`;
+  }
+
+  const totalAssets = savedTests.length + systems.length + scriptFiles.length;
+  $('#kpi-assets').textContent = totalAssets.toLocaleString('pt-BR');
+  $('#kpi-assets-detail').textContent = `${savedTests.length} teste(s) · ${systems.length} sistema(s) · ${scriptFiles.length} script(s)`;
+
+  $('#overview-onboarding').hidden = records.length > 0;
+
+  const quickSection = $('#overview-quick-tests-section');
+  const quickContainer = $('#overview-quick-tests');
+  if (!savedTests.length) {
+    quickSection.hidden = true;
+    quickContainer.replaceChildren();
+    return;
+  }
+  quickSection.hidden = false;
+  quickContainer.innerHTML = savedTests.slice(0, 3).map(item => {
+    const st = analyzeStability(records.filter(r => r.config?.testId === item.id));
+    const meta = stabilityMeta[st.classification];
+    const isScript = item.kind === 'script';
+    const methodLabel = isScript ? 'SCRIPT' : String(item.settings.method || 'HTTP').toUpperCase();
+    const detail = isScript ? item.settings.scriptName : `${item.settings.vus} VUs · ${item.settings.duration} s`;
+    return `<article class="card quick-card"><div class="quick-card-head"><h3>${esc(item.name)}</h3><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><div class="quick-card-meta"><span class="method-badge ${methodBadgeClass(methodLabel, isScript)}">${esc(methodLabel)}</span><span>${esc(detail)}</span></div><div class="quick-card-foot"><span class="hint">${st.total ? `${st.total} execução(ões)` : 'Sem execuções'}</span><button type="button" class="button subtle" data-quick-prepare="${esc(item.id)}">Preparar</button></div></article>`;
+  }).join('');
+  quickContainer.querySelectorAll('[data-quick-prepare]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const found = savedTests.find(t => t.id === btn.dataset.quickPrepare);
+      if (found) prepareTest(found);
+    });
+  });
+}
+
 function renderTrend(runs) {
   const box = $('#history-trend');
   if (!$('#history-test-filter').value) { box.hidden = true; box.replaceChildren(); return; }
@@ -288,24 +643,32 @@ function renderTrend(runs) {
     updateComparisonOptions(); baseSelect.value = a.id; currentSelect.value = b.id; renderComparison(); navigate('compare');
   });
 }
-let comparePick = [];
+
 function renderCompareBar() {
   const bar = $('#history-compare-bar');
   comparePick = comparePick.filter(id => records.some(r => r.id === id));
   if (!comparePick.length) { bar.hidden = true; bar.replaceChildren(); return; }
   bar.hidden = false;
-  bar.innerHTML = `<span>${comparePick.length === 1 ? '1 execução selecionada. Selecione mais uma para comparar.' : '2 execuções selecionadas para comparação.'}</span><div class="test-actions">${comparePick.length === 2 ? '<button id="history-go-compare" class="button primary" type="button">⇄ Comparar selecionadas</button>' : ''}<button id="history-clear-compare" class="button subtle" type="button">Limpar seleção</button></div>`;
+  bar.innerHTML = `<span>${comparePick.length === 1 ? '1 execução selecionada. Selecione mais uma para comparar.' : '2 execuções selecionadas para comparação.'}</span><div class="test-actions">${comparePick.length === 2 ? '<button id="history-go-compare" class="button primary" type="button">Comparar selecionadas</button>' : ''}<button id="history-clear-compare" class="button subtle" type="button">Limpar seleção</button></div>`;
   $('#history-clear-compare').addEventListener('click', () => { comparePick = []; renderHistory(); });
   $('#history-go-compare')?.addEventListener('click', () => {
     updateComparisonOptions(); baseSelect.value = comparePick[0]; currentSelect.value = comparePick[1]; renderComparison(); navigate('compare');
   });
 }
+
 function renderHistory() {
+  lastHistorySig = records.map(runSignature).join('||');
   const list = $('#history-list');
-  const filter = $('#history-test-filter'); const selectedFilter = filter.value;
-  const linked = new Map(); for (const run of records) if (run.config?.testId && !linked.has(run.config.testId)) linked.set(run.config.testId, run.config.testName || 'Teste salvo');
-  filter.innerHTML = '<option value="">Todos os testes</option>' + [...linked].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
-  if (linked.has(selectedFilter)) filter.value = selectedFilter;
+  const filter = $('#history-test-filter');
+  const selectedFilter = filter.value;
+  const linked = new Map();
+  for (const run of records) if (run.config?.testId && !linked.has(run.config.testId)) linked.set(run.config.testId, run.config.testName || 'Teste salvo');
+  const testsSig = [...linked].map(([id, name]) => `${id}:${name}`).join('|');
+  if (testsSig !== lastHistoryTestsFilterSig) {
+    lastHistoryTestsFilterSig = testsSig;
+    filter.innerHTML = '<option value="">Todos os testes</option>' + [...linked].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
+    if (linked.has(selectedFilter)) filter.value = selectedFilter;
+  }
   const statusFilter = $('#history-status-filter').value;
   const query = $('#history-search').value.trim().toLowerCase();
   const visible = records.filter(r => {
@@ -320,11 +683,20 @@ function renderHistory() {
   });
   renderCompareBar();
   renderTrend(visible);
-  if (!visible.length) { list.innerHTML = `<div class="card empty">${records.length ? 'Nenhuma execução corresponde aos filtros informados.' : 'Nenhuma execução salva ainda.'}</div>`; return; }
+  if (!visible.length) {
+    list.innerHTML = `<div class="card empty">${records.length ? 'Nenhuma execução corresponde aos filtros informados.' : 'Nenhuma execução salva ainda.'}</div>`;
+    return;
+  }
   list.innerHTML = visible.map(run => {
     const picked = comparePick.includes(run.id);
-    return `<article class="card run-card history-item">${summary(run, { actions: false })}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Ver detalhes</button><button type="button" class="button subtle" data-pick-compare="${esc(run.id)}" aria-pressed="${picked ? 'true' : 'false'}">${picked ? '✓ Selecionada' : '⇄ Comparar'}</button><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Relatório k6 ↗</a>` : ''}<button type="button" class="button subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></article>`;
+    return `<article class="card run-card history-item">${summary(run, { actions: false, collapsibleCharts: true })}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Ver detalhes</button><button type="button" class="button subtle" data-pick-compare="${esc(run.id)}" aria-pressed="${picked ? 'true' : 'false'}">${picked ? '✓ Selecionada' : 'Comparar'}</button><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Relatório k6 ↗</a>` : ''}<button type="button" class="button subtle danger-subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></article>`;
   }).join('');
+
+  list.querySelectorAll('[data-run-details]').forEach(details => details.addEventListener('toggle', () => {
+    const id = details.dataset.runDetails;
+    if (details.open) expandedHistoryIds.add(id);
+    else expandedHistoryIds.delete(id);
+  }));
   list.querySelectorAll('[data-open-run]').forEach(button => button.addEventListener('click', () => { selected = visible.find(r => r.id === button.dataset.openRun) || null; navigate('execution'); }));
   list.querySelectorAll('[data-pick-compare]').forEach(button => button.addEventListener('click', () => {
     const id = button.dataset.pickCompare;
@@ -339,30 +711,62 @@ function renderHistory() {
     try {
       await api('/api/history/delete', post({ id }));
       comparePick = comparePick.filter(item => item !== id);
+      expandedHistoryIds.delete(id);
       if (selected?.id === id) selected = null;
       await refresh();
       notify('Execução removida do histórico.');
     } catch (error) { notify(error.message, true); }
   }));
 }
+
 $('#history-test-filter').addEventListener('change', renderHistory);
 $('#history-status-filter').addEventListener('change', renderHistory);
 $('#history-search').addEventListener('input', renderHistory);
+
 async function refresh() {
   try {
     const [status, history] = await Promise.all([api('/api/status'), api('/api/history')]);
-    const previous = running; running = status.active; records = history;
+    const previous = running;
+    running = status.active;
+    records = history;
     $('#nav-running-dot').hidden = !running;
+    $('#header-live-pill').hidden = !running;
     if (previous && !running) selected = records.find(run => run.id === previous.id) || previous;
-    $('#k6-status').textContent = status.k6.available ? status.k6.version : 'Instale o k6 e reinicie o painel.';
-    $('#k6-badge').textContent = status.k6.available ? 'Disponível' : 'Não encontrado'; $('#k6-badge').classList.toggle('bad', !status.k6.available);
-    const latest = running || records[0]; $('#latest').className = latest ? 'card run-card' : 'card empty'; $('#latest').innerHTML = latest ? summary(latest) : 'Nenhuma execução ainda. Crie seu primeiro teste para começar.';
-    if (current === 'execution') renderExecution();
-    if (current === 'history') renderHistory();
+
+    const k6Sig = `${status.k6.available}|${status.k6.version || ''}`;
+    if (k6Sig !== lastK6Sig) {
+      lastK6Sig = k6Sig;
+      $('#k6-status').textContent = status.k6.available ? status.k6.version : 'Instale o k6 e reinicie o painel.';
+      const k6Badge = $('#k6-badge');
+      k6Badge.textContent = status.k6.available ? 'Disponível' : 'Não encontrado';
+      k6Badge.className = `badge ${status.k6.available ? 'ok' : 'bad'}`;
+    }
+
+    const latest = running || records[0];
+    const latestSig = runSignature(latest);
+    if (latestSig !== lastLatestSig) {
+      lastLatestSig = latestSig;
+      $('#latest').className = latest ? 'card run-card' : 'card empty';
+      $('#latest').innerHTML = latest ? summary(latest) : 'Nenhuma execução ainda. Crie seu primeiro teste para começar.';
+    }
+
+    updateOverviewDashboard();
+
+    if (current === 'execution') renderExecution({ force: Boolean(previous && !running) });
+    if (current === 'history') {
+      const hSig = records.map(runSignature).join('||');
+      if (hSig !== lastHistorySig) renderHistory();
+    }
     if (current === 'compare') updateComparisonOptions();
-  } catch (error) { $('#k6-status').textContent = `Não foi possível conectar ao servidor: ${error.message}`; $('#k6-badge').textContent = 'Indisponível'; $('#k6-badge').classList.add('bad'); }
+  } catch (error) {
+    lastK6Sig = '';
+    $('#k6-status').textContent = `Não foi possível conectar ao servidor: ${error.message}`;
+    const k6Badge = $('#k6-badge');
+    k6Badge.textContent = 'Indisponível';
+    k6Badge.className = 'badge bad';
+  }
 }
-refresh(); setInterval(refresh, 2000);
+
 setInterval(() => {
   if (!running) return;
   for (const container of ['#execution-content', '#latest']) {
@@ -370,6 +774,7 @@ setInterval(() => {
     if (el) el.outerHTML = renderProgress(running);
   }
 }, 1000);
+
 document.querySelector('main').addEventListener('click', event => {
   const button = event.target.closest('[data-repeat-run]');
   if (!button) return;
@@ -377,15 +782,13 @@ document.querySelector('main').addEventListener('click', event => {
   if (run) repeatRun(run);
 });
 
-let systems = [], editing = null, preview = [];
-const systemSelect = $('#run-system'), environmentSelect = $('#run-environment');
 function updateProduction() {
   const environment = systems.find(s => s.id === systemSelect.value)?.environments.find(e => e.id === environmentSelect.value);
   const production = systemSelect.value ? environment?.production : form.elements.production.checked;
   $('#production-warning').hidden = !production;
   form.elements.productionConfirmation.required = Boolean(production);
 }
-const routeSelect = $('#run-route');
+
 function updateRunEnvironment() {
   const system = systems.find(s => s.id === systemSelect.value);
   const previous = environmentSelect.value;
@@ -394,26 +797,44 @@ function updateRunEnvironment() {
   const routes = system?.routes || [];
   routeSelect.innerHTML = '<option value="">Digitar caminho manualmente</option>' + routes.map(r => `<option value="${esc(r.path)}">${esc(r.name)} (${esc(r.path)})</option>`).join('');
   if (routes.some(r => r.path === form.elements.path.value.trim())) routeSelect.value = form.elements.path.value.trim();
-  $('#run-environment-label').hidden = !system; $('#run-route-label').hidden = !routes.length; $('#run-path-label').hidden = !system; $('#selected-base').hidden = !system; $('#manual-fields').hidden = Boolean(system);
-  form.elements.url.required = !system; form.elements.environment.required = !system;
+  $('#run-environment-label').hidden = !system;
+  $('#run-route-label').hidden = !routes.length;
+  $('#run-path-label').hidden = !system;
+  $('#selected-base').hidden = !system;
+  $('#manual-fields').hidden = Boolean(system);
+  form.elements.url.required = !system;
+  form.elements.environment.required = !system;
   for (const control of $('#manual-fields').querySelectorAll('input, select')) control.disabled = Boolean(system);
   updateBase();
 }
+
 routeSelect.addEventListener('change', () => { if (routeSelect.value) form.elements.path.value = routeSelect.value; invalidatePreview(); });
-function updateBase() { const env = systems.find(s => s.id === systemSelect.value)?.environments.find(e => e.id === environmentSelect.value); $('#selected-base').textContent = env ? `URL base: ${env.url}${env.production ? ' · Ambiente de produção' : ''}` : ''; updateProduction(); }
-systemSelect.addEventListener('change', updateRunEnvironment); environmentSelect.addEventListener('change', updateBase);
+
+function updateBase() {
+  const env = systems.find(s => s.id === systemSelect.value)?.environments.find(e => e.id === environmentSelect.value);
+  $('#selected-base').textContent = env ? `URL base: ${env.url}${env.production ? ' · Ambiente de produção' : ''}` : '';
+  updateProduction();
+}
+
+systemSelect.addEventListener('change', updateRunEnvironment);
+environmentSelect.addEventListener('change', updateBase);
+
 async function loadSystems() {
   try {
     systems = await api('/api/systems');
     const previous = systemSelect.value;
     systemSelect.innerHTML = '<option value="">URL avulsa</option>' + systems.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
     if (systems.some(s => s.id === previous)) systemSelect.value = previous;
-    updateRunEnvironment(); renderSystems();
+    updateRunEnvironment();
+    renderSystems();
+    updateOverviewDashboard();
   } catch (error) { $('#system-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
 }
+
 function renderSystems() {
   const list = $('#system-list');
-  list.innerHTML = systems.length ? systems.map((s, i) => `<article class="card run-card"><div class="system-head"><h2>${esc(s.name)}</h2><div class="system-actions">${s.routes?.length ? `<button class="button subtle" data-generate-tests="${i}">＋ Gerar testes no catálogo (${s.routes.length})</button>` : ''}<button class="button subtle" data-edit="${i}">Editar</button><button class="button subtle" data-delete="${i}">Excluir</button></div></div>${s.environments.map(e => `<div class="system-env"><div><strong>${esc(e.name)}</strong><p>${esc(e.url)}</p></div>${e.production ? '<span class="badge bad">Produção</span>' : ''}</div>`).join('')}${s.routes?.length ? `<div class="route-list"><span class="hint">${s.routes.length} rota(s) importada(s) do QA Agent</span><div class="route-chips">${s.routes.slice(0, 8).map(r => `<span class="route-chip">${esc(r.path)}</span>`).join('')}${s.routes.length > 8 ? `<span class="route-chip">+${s.routes.length - 8}</span>` : ''}</div></div>` : ''}</article>`).join('') : '<div class="card empty">Nenhum sistema cadastrado. Crie um sistema ou importe do QA Agent.</div>';
+  list.innerHTML = systems.length ? systems.map((s, i) => `<article class="card run-card"><div class="system-head"><h2>${esc(s.name)}</h2><div class="system-actions">${s.routes?.length ? `<button type="button" class="button subtle" data-generate-tests="${i}">＋ Gerar testes no catálogo (${s.routes.length})</button>` : ''}<button type="button" class="button subtle" data-edit="${i}">Editar</button><button type="button" class="button subtle danger-subtle" data-delete="${i}">Excluir</button></div></div>${s.environments.map(e => `<div class="system-env"><div><strong>${esc(e.name)}</strong><p>${esc(e.url)}</p></div>${e.production ? '<span class="badge bad">Produção</span>' : ''}</div>`).join('')}${s.routes?.length ? `<div class="route-list"><span class="hint">${s.routes.length} rota(s) importada(s) do QA Agent</span><div class="route-chips">${s.routes.slice(0, 8).map(r => `<span class="route-chip">${esc(r.path)}</span>`).join('')}${s.routes.length > 8 ? `<span class="route-chip">+${s.routes.length - 8}</span>` : ''}</div></div>` : ''}</article>`).join('') : '<div class="card empty">Nenhum sistema cadastrado. Crie um sistema ou importe do QA Agent.</div>';
+
   list.querySelectorAll('[data-generate-tests]').forEach(b => b.addEventListener('click', async () => {
     const s = systems[Number(b.dataset.generateTests)];
     const env = s.environments.find(e => e.name.includes('(API)')) || s.environments[0];
@@ -437,39 +858,66 @@ function renderSystems() {
     } catch (error) { notify(error.message, true); }
     finally { b.disabled = false; }
   }));
+
   list.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openSystem(systems[Number(b.dataset.edit)])));
-  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => { const s = systems[Number(b.dataset.delete)]; const ok = await confirmModal({ title: 'Excluir sistema', message: `Excluir o sistema "${s.name}" do QA Pulse? O histórico será preservado.`, confirmText: 'Excluir', danger: true }); if (!ok) return; try { await api('/api/systems/delete', post({ id: s.id })); await loadSystems(); notify('Sistema excluído.'); } catch (error) { notify(error.message, true); } }));
+  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => {
+    const s = systems[Number(b.dataset.delete)];
+    const ok = await confirmModal({ title: 'Excluir sistema', message: `Excluir o sistema "${s.name}" do QA Pulse? O histórico será preservado.`, confirmText: 'Excluir', danger: true });
+    if (!ok) return;
+    try { await api('/api/systems/delete', post({ id: s.id })); await loadSystems(); notify('Sistema excluído.'); }
+    catch (error) { notify(error.message, true); }
+  }));
 }
+
 function environmentRow(env = {}) {
-  const row = document.createElement('div'); row.className = 'env-row'; row.dataset.id = env.id || '';
+  const row = document.createElement('div');
+  row.className = 'env-row';
+  row.dataset.id = env.id || '';
   row.innerHTML = `<div class="grid"><label>Nome do ambiente<input class="env-name" maxlength="80" required value="${esc(env.name || '')}" placeholder="Ex.: homologação"></label><label>URL base<input class="env-url" type="url" required value="${esc(env.url || '')}" placeholder="https://exemplo.com/api"></label><label class="wide check"><input class="env-production" type="checkbox" ${env.production ? 'checked' : ''}> Ambiente de produção</label></div><div class="actions"><button class="button subtle remove-env" type="button">Remover ambiente</button></div>`;
   row.querySelector('.remove-env').addEventListener('click', () => row.remove());
   return row;
 }
+
 function openSystem(system) {
-  editing = system?.id || null; const f = $('#system-form'); f.hidden = false; f.elements.name.value = system?.name || ''; $('#system-form-title').textContent = editing ? 'Editar sistema' : 'Novo sistema'; $('#system-error').textContent = ''; $('#environment-fields').replaceChildren(...(system?.environments || [{}]).map(environmentRow)); f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  editing = system?.id || null;
+  const f = $('#system-form');
+  f.hidden = false;
+  f.elements.name.value = system?.name || '';
+  $('#system-form-title').textContent = editing ? 'Editar sistema' : 'Novo sistema';
+  $('#system-error').textContent = '';
+  $('#environment-fields').replaceChildren(...(system?.environments || [{}]).map(environmentRow));
+  f.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
+
 $('#new-system').addEventListener('click', () => openSystem());
 $('#cancel-system').addEventListener('click', () => { $('#system-form').hidden = true; });
 $('#add-environment').addEventListener('click', () => $('#environment-fields').append(environmentRow()));
+
 $('#system-form').addEventListener('submit', async event => {
-  event.preventDefault(); const systemForm = event.currentTarget; $('#system-error').textContent = '';
+  event.preventDefault();
+  const systemForm = event.currentTarget;
+  $('#system-error').textContent = '';
   const environments = [...document.querySelectorAll('#environment-fields .env-row')].map(row => ({ id: row.dataset.id, name: row.querySelector('.env-name').value, url: row.querySelector('.env-url').value, production: row.querySelector('.env-production').checked }));
-  try { await api('/api/systems/save', post({ id: editing, name: systemForm.elements.name.value, environments })); systemForm.hidden = true; await loadSystems(); } catch (error) { $('#system-error').textContent = error.message; }
+  try { await api('/api/systems/save', post({ id: editing, name: systemForm.elements.name.value, environments })); systemForm.hidden = true; await loadSystems(); }
+  catch (error) { $('#system-error').textContent = error.message; }
 });
+
 const importForm = $('#import-form');
 const importFolder = $('#import-folder');
 const browseButton = $('#browse-folder');
 const importSearchButton = $('#import-search');
+
 function setImportBusy(busy) { browseButton.disabled = busy; importSearchButton.disabled = busy; }
 function clearImportError() { $('#import-error').textContent = ''; importFolder.removeAttribute('aria-invalid'); }
 function showImportError(message) { $('#import-error').textContent = message; importFolder.setAttribute('aria-invalid', 'true'); }
+
 async function runImportPreview(folder) {
   clearImportError(); $('#import-preview').replaceChildren(); setImportBusy(true);
   try { const result = await api('/api/import/preview', post({ folder })); preview = result.systems; renderPreview(result.ignored); }
   catch (error) { showImportError(error.message); importFolder.focus(); }
   finally { setImportBusy(false); }
 }
+
 async function browseImportFolder() {
   clearImportError(); setImportBusy(true);
   let selectedFolder = null;
@@ -482,6 +930,7 @@ async function browseImportFolder() {
   finally { setImportBusy(false); }
   await runImportPreview(selectedFolder);
 }
+
 importFolder.addEventListener('input', clearImportError);
 browseButton.addEventListener('click', browseImportFolder);
 importForm.addEventListener('submit', async event => {
@@ -490,86 +939,142 @@ importForm.addEventListener('submit', async event => {
   if (!folder) { await browseImportFolder(); return; }
   await runImportPreview(folder);
 });
+
 function renderPreview(ignored) {
   const target = $('#import-preview');
   target.innerHTML = `<p class="detail-note">${preview.length} sistema(s) encontrado(s). ${ignored.length ? `${ignored.length} arquivo(s) ignorado(s) por não terem ambientes válidos.` : ''} Revise a classificação antes de importar.</p>` + preview.map((s, i) => `<div class="import-item"><label class="check"><input type="checkbox" class="import-select" data-index="${i}"> ${esc(s.name)}</label>${s.environments.map((env, j) => `<div class="env-row"><strong>${esc(env.name)}</strong><p class="hint">${esc(env.url)}</p><label class="check"><input type="checkbox" class="import-production" data-system="${i}" data-env="${j}" ${env.production ? 'checked' : ''}> Ambiente de produção</label></div>`).join('')}${s.routes?.length ? `<p class="hint">Rotas do QA Agent (${s.routes.length}): ${s.routes.slice(0, 6).map(r => esc(r.path)).join(', ')}${s.routes.length > 6 ? ` (+${s.routes.length - 6})` : ''}</p>` : ''}</div>`).join('') + (preview.length ? '<div class="import-controls"><button class="button primary" id="confirm-import" type="button">Importar selecionados</button></div>' : '');
   $('#confirm-import')?.addEventListener('click', async () => {
     $('#import-error').textContent = '';
     const chosen = [...target.querySelectorAll('.import-select:checked')].map(input => { const i = Number(input.dataset.index); return { name: preview[i].name, environments: preview[i].environments.map((e, j) => ({ ...e, production: target.querySelector(`.import-production[data-system="${i}"][data-env="${j}"]`).checked })), ...(preview[i].routes ? { routes: preview[i].routes } : {}) }; });
-    try { await api('/api/import/confirm', post({ systems: chosen })); target.replaceChildren(); await loadSystems(); } catch (error) { $('#import-error').textContent = error.message; }
+    try { await api('/api/import/confirm', post({ systems: chosen })); target.replaceChildren(); await loadSystems(); }
+    catch (error) { $('#import-error').textContent = error.message; }
   });
 }
-loadSystems();
 
-let scriptFiles = [], currentScript = null, pendingScript = null;
-const scriptForm = $('#script-form'), scriptSystem = $('#script-system'), scriptEnv = $('#script-environment');
 function resetScriptPreview() { pendingScript = null; $('#script-run-preview').hidden = true; }
-scriptForm.addEventListener('input', resetScriptPreview); scriptForm.addEventListener('change', resetScriptPreview);
+scriptForm.addEventListener('input', resetScriptPreview);
+scriptForm.addEventListener('change', resetScriptPreview);
+
 async function loadScripts() {
   try {
     scriptFiles = await api('/api/scripts');
-    const selected = $('#script-select').value;
+    const selectedScript = $('#script-select').value;
     $('#script-select').innerHTML = '<option value="">Selecione um script</option>' + scriptFiles.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-    if (scriptFiles.some(s => s.id === selected)) $('#script-select').value = selected;
+    if (scriptFiles.some(s => s.id === selectedScript)) $('#script-select').value = selectedScript;
     const oldSystem = scriptSystem.value;
     scriptSystem.innerHTML = '<option value="">Destino avulso</option>' + systems.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
     if (systems.some(s => s.id === oldSystem)) scriptSystem.value = oldSystem;
     updateScriptSystem();
+    updateOverviewDashboard();
   } catch (error) { $('#script-error').textContent = error.message; }
 }
+
 $('#script-import').addEventListener('submit', async event => {
-  event.preventDefault(); const file = event.currentTarget.elements.file.files[0]; const error = $('#script-import-error'); error.textContent = '';
+  event.preventDefault();
+  const file = event.currentTarget.elements.file.files[0];
+  const error = $('#script-import-error');
+  error.textContent = '';
   if (!file || !/\.js$/i.test(file.name) || file.size > 131072) { error.textContent = 'Selecione um arquivo .js de até 128 KB.'; return; }
-  try { const saved = await api('/api/scripts/import', post({ name: file.name, source: await file.text() })); event.target.reset(); await loadScripts(); $('#script-select').value = saved.id; await showScript(); } catch (e) { error.textContent = e.message; }
+  try {
+    const saved = await api('/api/scripts/import', post({ name: file.name, source: await file.text() }));
+    event.target.reset();
+    await loadScripts();
+    $('#script-select').value = saved.id;
+    await showScript();
+  } catch (e) { error.textContent = e.message; }
 });
+
 async function showScript() {
-  resetScriptPreview(); currentScript = null; scriptForm.elements.trusted.checked = false; $('#script-source').textContent = 'Selecione um script para visualizar.';
-  const id = $('#script-select').value; if (!id) return;
-  try { const script = await api(`/api/scripts/${id}`); if ($('#script-select').value !== id) return; currentScript = script; $('#script-source').textContent = script.source; } catch (error) { $('#script-error').textContent = error.message; }
+  resetScriptPreview();
+  currentScript = null;
+  scriptForm.elements.trusted.checked = false;
+  $('#script-source').textContent = 'Selecione um script para visualizar.';
+  const id = $('#script-select').value;
+  if (!id) return;
+  try {
+    const script = await api(`/api/scripts/${id}`);
+    if ($('#script-select').value !== id) return;
+    currentScript = script;
+    $('#script-source').textContent = script.source;
+  } catch (error) { $('#script-error').textContent = error.message; }
 }
 $('#script-select').addEventListener('change', showScript);
+
 function updateScriptProduction() {
   const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value);
   const production = scriptSystem.value ? env?.production : scriptForm.elements.production.checked;
-  $('#script-production-warning').hidden = !production; scriptForm.elements.productionConfirmation.required = Boolean(production);
+  $('#script-production-warning').hidden = !production;
+  scriptForm.elements.productionConfirmation.required = Boolean(production);
 }
+
 function updateScriptSystem() {
   const system = systems.find(s => s.id === scriptSystem.value), old = scriptEnv.value;
   scriptEnv.innerHTML = system ? system.environments.map(e => `<option value="${esc(e.id)}">${esc(e.name)}${e.production ? ' · Produção' : ''}</option>`).join('') : '';
   if (system?.environments.some(e => e.id === old)) scriptEnv.value = old;
-  $('#script-environment-label').hidden = !system; $('#script-base').hidden = !system; $('#script-manual').hidden = !!system;
+  $('#script-environment-label').hidden = !system;
+  $('#script-base').hidden = !system;
+  $('#script-manual').hidden = !!system;
   for (const input of $('#script-manual').querySelectorAll('input')) input.disabled = !!system;
   updateScriptBase();
 }
-function updateScriptBase() { const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value); $('#script-base').textContent = env ? `URL declarada: ${env.url}${env.production ? ' · Produção' : ''}` : ''; updateScriptProduction(); }
-scriptSystem.addEventListener('change', updateScriptSystem); scriptEnv.addEventListener('change', updateScriptBase); scriptForm.elements.production.addEventListener('change', updateScriptProduction);
-function addScriptVarRow(initialName = '') {
-  if ($('#script-vars').children.length >= 20) { $('#script-error').textContent = 'O limite é de 20 variáveis.'; return; }
-  const row = document.createElement('div'); row.className = 'header-row';
-  row.innerHTML = `<label>Nome da variável<input class="var-name" required maxlength="80" placeholder="Ex.: API_TOKEN" value="${esc(initialName)}"></label><label>Valor<input class="var-value" type="password" autocomplete="off" maxlength="4096"></label><button class="button subtle" type="button">Remover</button>`;
-  row.querySelector('button').addEventListener('click', () => { row.remove(); resetScriptPreview(); }); $('#script-vars').append(row); resetScriptPreview();
+
+function updateScriptBase() {
+  const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value);
+  $('#script-base').textContent = env ? `URL declarada: ${env.url}${env.production ? ' · Produção' : ''}` : '';
+  updateScriptProduction();
 }
+
+scriptSystem.addEventListener('change', updateScriptSystem);
+scriptEnv.addEventListener('change', updateScriptBase);
+scriptForm.elements.production.addEventListener('change', updateScriptProduction);
+
+const addScriptVarRow = (initialName = '') => addKeyValueRow($('#script-vars'), {
+  rowClass: '',
+  nameLabel: 'Nome da variável',
+  nameClass: 'var-name',
+  namePlaceholder: 'Ex.: API_TOKEN',
+  valueClass: 'var-value',
+  maxLen: 4096,
+  limitMessage: 'O limite é de 20 variáveis.',
+  initialName,
+  defaultType: 'password',
+  valueRequired: false,
+  onChange: resetScriptPreview,
+  errorTarget: '#script-error'
+});
+
 $('#add-script-var').addEventListener('click', () => addScriptVarRow());
+
 scriptForm.addEventListener('submit', event => {
   event.preventDefault(); $('#script-error').textContent = '';
   if (!currentScript || currentScript.id !== $('#script-select').value) { $('#script-error').textContent = 'Selecione e revise um script.'; return; }
-  const data = Object.fromEntries(new FormData(scriptForm)); data.hash = currentScript.hash; if (loadedScriptTest) data.testId = loadedScriptTest.id; data.trusted = scriptForm.elements.trusted.checked; data.production = scriptForm.elements.production.checked;
+  const data = Object.fromEntries(new FormData(scriptForm));
+  data.hash = currentScript.hash;
+  if (loadedScriptTest) data.testId = loadedScriptTest.id;
+  data.trusted = scriptForm.elements.trusted.checked;
+  data.production = scriptForm.elements.production.checked;
   data.variables = [...document.querySelectorAll('#script-vars .header-row')].map(row => ({ name: row.querySelector('.var-name').value, value: row.querySelector('.var-value').value }));
   const system = systems.find(s => s.id === data.systemId), env = system?.environments.find(e => e.id === data.environmentId);
   pendingScript = data;
   $('#script-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Script revisado</dt><dd>${esc(currentScript.name)} · SHA-256 ${esc(currentScript.hash)}</dd></div><div><dt>Sistema e ambiente declarado</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>URL declarada</dt><dd>${esc(env?.url || data.url)}</dd></div><div><dt>Variáveis</dt><dd>PULSE_BASE_URL${data.variables.map(v => `, ${esc(v.name)}`).join('')} · valores ocultos</dd></div><div><dt>Carga e limites</dt><dd>Definidos pelo script</dd></div></dl>`;
   $('#script-run-preview').hidden = false;
 });
+
 $('#script-confirm').addEventListener('click', async () => {
   if (!pendingScript) return;
   const button = $('#script-confirm'); button.disabled = true;
-  try { running = await api('/api/scripts/run', post(pendingScript)); selected = running; $('#script-vars').replaceChildren(); scriptForm.elements.trusted.checked = false; resetScriptPreview(); navigate('execution'); await refresh(); }
-  catch (error) { $('#script-error').textContent = error.message; resetScriptPreview(); }
+  try {
+    running = await api('/api/scripts/run', post(pendingScript));
+    selected = running;
+    $('#script-vars').replaceChildren();
+    scriptForm.elements.trusted.checked = false;
+    resetScriptPreview();
+    navigate('execution');
+    await refresh();
+  } catch (error) { $('#script-error').textContent = error.message; resetScriptPreview(); }
   finally { button.disabled = false; }
 });
 
-const baseSelect = $('#compare-base'), currentSelect = $('#compare-current');
-let comparisonSignature = '';
 function comparisonLabel(run) {
   const config = run.config || {};
   const date = new Date(run.startedAt);
@@ -577,6 +1082,7 @@ function comparisonLabel(run) {
   const title = config.mode === 'script' ? `Script ${config.scriptName || 'sem nome'}` : `${config.method || 'HTTP'} ${config.url || 'destino não registrado'}`;
   return `${time} · ${config.environment || 'ambiente não registrado'} · ${title} · ${run.status || 'status desconhecido'}`;
 }
+
 function updateComparisonOptions() {
   const signature = JSON.stringify(records.map(r => [r.id, r.startedAt, r.status]));
   if (signature === comparisonSignature) return;
@@ -588,47 +1094,70 @@ function updateComparisonOptions() {
   }
   renderComparison();
 }
-baseSelect.addEventListener('change', renderComparison); currentSelect.addEventListener('change', renderComparison);
+
+baseSelect.addEventListener('change', renderComparison);
+currentSelect.addEventListener('change', renderComparison);
+
 function formatNumber(value, digits = 2) { return value == null ? 'Indisponível' : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: digits }).format(value); }
 function formatDelta(value, unit, digits = 2) { if (value == null) return 'Indisponível'; const prefix = value > 0 ? '+' : ''; return `${prefix}${formatNumber(value, digits)}${unit}`; }
+
 function thresholdList(items) {
   if (items === null) return '<p>Resumo final indisponível.</p>';
   if (!items.length) return '<p>Nenhum limite registrado no resumo.</p>';
   return `<ul>${items.map(item => `<li>${esc(item.metric)} · ${esc(item.name)}: <strong>${item.ok === null ? 'Resultado indisponível' : item.ok ? 'Atingido' : 'Excedido'}</strong></li>`).join('')}</ul>`;
 }
+
 function contextCard(run, name) {
   const c = run.config || {};
   const script = c.mode === 'script';
   const config = script ? `Script: ${esc(c.scriptName || 'não registrado')}<br>SHA-256: ${esc(c.scriptHash || 'não registrado')}<br>Destino declarado: ${esc(c.url || 'não registrado')}` : `Método: ${esc(c.method || 'não registrado')}<br>Destino: ${esc(c.url || 'não registrado')}<br>Carga: ${esc(c.vus ?? '—')} VUs · ${esc(c.duration ?? '—')} s no patamar · ${esc(c.ramp ?? '—')} s de rampa<br>Limites configurados: p95 &lt; ${esc(c.p95 ?? '—')} ms · erros ≤ ${esc(c.errorPct ?? '—')}%`;
   return `<div class="card"><h2>${esc(name)}</h2><p class="detail-note">${esc(comparisonLabel(run))}</p><p class="detail-note">Sistema: ${esc(c.system || 'não registrado')}<br>Ambiente: ${esc(c.environment || 'não registrado')}<br>Produção: ${typeof c.production === 'boolean' ? (c.production ? 'Sim' : 'Não') : 'não registrado'}<br>${config}</p></div>`;
 }
+
+function deltaPresentation(delta, betterDirection) {
+  if (delta == null) return { cls: 'delta-neutral', arrow: '' };
+  if (delta === 0 || !betterDirection) return { cls: 'delta-neutral', arrow: '' };
+  const improved = (betterDirection === 'down' && delta < 0) || (betterDirection === 'up' && delta > 0);
+  const arrow = delta > 0 ? '▲ ' : '▼ ';
+  return { cls: improved ? 'delta-good' : 'delta-bad', arrow };
+}
+
 function renderComparison() {
   const result = $('#compare-result'), help = $('#compare-help');
   if (records.length < 2) { help.textContent = 'São necessárias ao menos duas execuções no histórico.'; result.replaceChildren(); return; }
   if (!baseSelect.value || !currentSelect.value) { help.textContent = 'A diferença é calculada como comparação menos referência.'; result.replaceChildren(); return; }
   if (baseSelect.value === currentSelect.value) { help.textContent = 'Selecione duas execuções diferentes.'; result.replaceChildren(); return; }
-  const base = records.find(r => r.id === baseSelect.value), current = records.find(r => r.id === currentSelect.value);
-  if (!base || !current) { help.textContent = 'Uma das execuções selecionadas não está mais disponível.'; result.replaceChildren(); return; }
-  const comparison = compareRuns(base, current); help.textContent = 'A diferença é calculada como comparação menos referência; a variação percentual usa a referência como base.';
-  const defs = [['p95', 'Latência p95', ' ms', 2], ['rps', 'Vazão média', ' req/s', 2], ['requests', 'Requisições', '', 0], ['errorPct', 'Taxa de erros', '%', 2], ['duration', 'Duração total observada', ' s', 2]];
-  const rows = defs.map(([key, label, unit, digits]) => {
+  const base = records.find(r => r.id === baseSelect.value), currentRun = records.find(r => r.id === currentSelect.value);
+  if (!base || !currentRun) { help.textContent = 'Uma das execuções selecionadas não está mais disponível.'; result.replaceChildren(); return; }
+  const comparison = compareRuns(base, currentRun);
+  help.textContent = 'A diferença é calculada como comparação menos referência; a variação percentual usa a referência como base.';
+  const defs = [
+    ['p95', 'Latência p95', ' ms', 2, 'down'],
+    ['rps', 'Vazão média', ' req/s', 2, 'up'],
+    ['requests', 'Requisições', '', 0, null],
+    ['errorPct', 'Taxa de erros', '%', 2, 'down'],
+    ['duration', 'Duração total observada', ' s', 2, null]
+  ];
+  const rows = defs.map(([key, label, unit, digits, better]) => {
     const m = comparison.metrics[key], deltaUnit = key === 'errorPct' ? ' p.p.' : unit;
     const show = value => value == null ? 'Indisponível' : `${formatNumber(value, digits)}${unit}`;
     const relative = m.base === 0 && m.current != null ? 'não calculável (referência zero)' : m.percent == null ? 'indisponível' : formatDelta(m.percent, '%');
-    return `<tr><th scope="row">${label}</th><td>${show(m.base)}</td><td>${show(m.current)}</td><td>${formatDelta(m.delta, deltaUnit, digits)}<br><span class="hint">${relative}</span></td></tr>`;
+    const { cls, arrow } = deltaPresentation(m.delta, better);
+    return `<tr><th scope="row">${label}</th><td>${show(m.base)}</td><td>${show(m.current)}</td><td><span class="delta-value ${cls}">${arrow}${formatDelta(m.delta, deltaUnit, digits)}</span><br><span class="hint">${relative}</span></td></tr>`;
   }).join('');
-  result.innerHTML = `<div class="compare-context">${contextCard(base, 'Referência')}${contextCard(current, 'Comparação')}</div><div class="notice compare-warnings"><strong>Pontos para avaliar</strong><ul>${comparison.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div><div class="card form-card"><h2>Métricas finais</h2><p>Latência, vazão, requisições e erros vêm do resumo final do k6. A duração é o tempo observado entre início e encerramento no painel.</p><div class="compare-table-wrap"><table class="compare-table"><thead><tr><th scope="col">Métrica</th><th scope="col">Referência</th><th scope="col">Comparação</th><th scope="col">Diferença · variação</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="compare-context compare-thresholds"><div class="card form-card"><h2>Limites · referência</h2>${thresholdList(comparison.thresholds.base)}</div><div class="card form-card"><h2>Limites · comparação</h2>${thresholdList(comparison.thresholds.current)}</div></div>`;
+  result.innerHTML = `<div class="compare-context">${contextCard(base, 'Referência')}${contextCard(currentRun, 'Comparação')}</div><div class="notice compare-warnings"><strong>Pontos para avaliar</strong><ul>${comparison.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div><div class="card form-card"><h2>Métricas finais</h2><p>Latência, vazão, requisições e erros vêm do resumo final do k6. A duração é o tempo observado entre início e encerramento no painel.</p><div class="compare-table-wrap"><table class="compare-table"><thead><tr><th scope="col">Métrica</th><th scope="col">Referência</th><th scope="col">Comparação</th><th scope="col">Diferença · variação</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="compare-context compare-thresholds"><div class="card form-card"><h2>Limites · referência</h2>${thresholdList(comparison.thresholds.base)}</div><div class="card form-card"><h2>Limites · comparação</h2>${thresholdList(comparison.thresholds.current)}</div></div>`;
 }
 
-let savedTests = [], loadedHttpTest = null, loadedScriptTest = null;
 function updateTestContext(kind) {
   const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
   const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context');
   const button = kind === 'http' ? $('#save-http-test') : $('#save-script-test');
-  context.hidden = !item; context.textContent = item ? `Preparando teste salvo: ${item.name}. Alterações feitas aqui valem para esta execução; salve para atualizar o catálogo.` : '';
+  context.hidden = !item;
+  context.textContent = item ? `Preparando teste salvo: ${item.name}. Alterações feitas aqui valem para esta execução; salve para atualizar o catálogo.` : '';
   button.textContent = item ? 'Salvar alterações no catálogo' : 'Salvar no catálogo';
   $(kind === 'http' ? '#detach-http-test' : '#detach-script-test').hidden = !item;
 }
+
 function testSettings(formElement, kind) {
   const values = Object.fromEntries(new FormData(formElement));
   const target = values.systemId ? { systemId: values.systemId, environmentId: values.environmentId, ...(kind === 'http' ? { path: values.path || '' } : {}) } : { url: values.url, environment: values.environment, production: formElement.elements.production.checked };
@@ -654,27 +1183,44 @@ function testSettings(formElement, kind) {
     ...(form.elements.jsonBody.value.trim() ? { usesJsonBody: true } : {})
   };
 }
+
 async function saveTest(kind) {
   const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
   const formElement = kind === 'http' ? form : scriptForm;
   const name = await promptModal({ title: item ? 'Atualizar teste no catálogo' : 'Salvar teste no catálogo', message: 'Apenas a configuração e os nomes das chaves são salvos. Valores sensíveis não são gravados.', inputLabel: 'Nome do teste', initialValue: item?.name || '', confirmText: 'Salvar' });
   if (name === null) return;
-  const error = kind === 'http' ? $('#form-error') : $('#script-error'); error.textContent = '';
+  const error = kind === 'http' ? $('#form-error') : $('#script-error');
+  error.textContent = '';
   try {
     const saved = await api('/api/tests/save', post({ id: item?.id, name, kind, settings: testSettings(formElement, kind) }));
     if (kind === 'http') loadedHttpTest = saved; else loadedScriptTest = saved;
-    updateTestContext(kind); error.textContent = ''; contextMessage(kind, 'Teste salvo no catálogo.');
+    updateTestContext(kind);
+    error.textContent = '';
+    contextMessage(kind, 'Teste salvo no catálogo.');
+    await loadTests();
     notify('Teste salvo no catálogo.');
   } catch (err) { error.textContent = err.message; }
 }
-function contextMessage(kind, message) { const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context'); context.hidden = false; context.textContent = `${message} ${context.textContent}`; }
+
+function contextMessage(kind, message) {
+  const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context');
+  context.hidden = false;
+  context.textContent = `${message} ${context.textContent}`;
+}
+
 $('#detach-http-test').addEventListener('click', () => { loadedHttpTest = null; invalidatePreview(); updateTestContext('http'); });
 $('#detach-script-test').addEventListener('click', () => { loadedScriptTest = null; resetScriptPreview(); updateTestContext('script'); });
 $('#save-http-test').addEventListener('click', () => saveTest('http'));
 $('#save-script-test').addEventListener('click', () => saveTest('script'));
+
 async function loadTests() {
-  try { savedTests = await api('/api/tests'); renderTests(); } catch (error) { $('#test-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
+  try {
+    savedTests = await api('/api/tests');
+    renderTests();
+    updateOverviewDashboard();
+  } catch (error) { $('#test-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
 }
+
 function rememberedSummary(settings = {}) {
   const parts = [];
   if (settings.queryParamNames?.length) parts.push(`Query: ${settings.queryParamNames.join(', ')}`);
@@ -684,6 +1230,7 @@ function rememberedSummary(settings = {}) {
   if (settings.variableNames?.length) parts.push(`Variáveis: ${settings.variableNames.join(', ')}`);
   return parts.length ? `Chaves lembradas: ${parts.join(' · ')}` : '';
 }
+
 function renderTests() {
   const list = $('#test-list');
   list.innerHTML = savedTests.length ? savedTests.map((item, index) => {
@@ -692,8 +1239,11 @@ function renderTests() {
     const delta = st.p95DeltaPct != null ? ` · Δp95 ${st.p95DeltaPct > 0 ? '+' : ''}${st.p95DeltaPct.toFixed(1)}%` : '';
     const stats = st.total ? `${st.total} execução(ões) · ${st.passed} ok · ${st.exceeded} limite(s) excedido(s)${delta}` : 'Nenhuma execução vinculada ainda';
     const keysInfo = rememberedSummary(item.settings);
-    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${item.kind === 'script' ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.method)} · ${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p>${keysInfo ? `<p class="run-meta">${esc(keysInfo)}</p>` : ''}<p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button class="button subtle" data-test-edit="${index}">Editar</button><button class="button subtle" data-test-copy="${index}">Duplicar</button><button class="button subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
+    const isScript = item.kind === 'script';
+    const methodLabel = isScript ? 'SCRIPT' : String(item.settings.method || 'HTTP').toUpperCase();
+    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><span class="method-badge ${methodBadgeClass(methodLabel, isScript)}">${esc(methodLabel)}</span><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${isScript ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p>${keysInfo ? `<p class="run-meta">${esc(keysInfo)}</p>` : ''}<p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button type="button" class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button type="button" class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button type="button" class="button subtle" data-test-edit="${index}">Editar</button><button type="button" class="button subtle" data-test-copy="${index}">Duplicar</button><button type="button" class="button subtle danger-subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
   }).join('') : '<div class="card empty">Nenhum teste salvo. Configure um teste HTTP ou script e selecione Salvar no catálogo.</div>';
+
   for (const selector of ['prepare', 'testEdit']) list.querySelectorAll(`[data-${selector === 'prepare' ? 'prepare' : 'test-edit'}]`).forEach(button => button.addEventListener('click', () => prepareTest(savedTests[Number(button.dataset[selector])])));
   list.querySelectorAll('[data-test-trend]').forEach(button => button.addEventListener('click', () => {
     const item = savedTests[Number(button.dataset.testTrend)];
@@ -705,15 +1255,23 @@ function renderTests() {
     const item = savedTests[Number(button.dataset.testCopy)];
     const name = await promptModal({ title: 'Duplicar teste salvo', inputLabel: 'Nome da cópia', initialValue: `${item.name} (cópia)`, confirmText: 'Duplicar' });
     if (name === null) return;
-    try { await api('/api/tests/save', post({ name, kind: item.kind, settings: item.settings })); await loadTests(); notify('Cópia criada no catálogo.'); } catch (error) { notify(error.message, true); }
+    try { await api('/api/tests/save', post({ name, kind: item.kind, settings: item.settings })); await loadTests(); notify('Cópia criada no catálogo.'); }
+    catch (error) { notify(error.message, true); }
   }));
   list.querySelectorAll('[data-test-delete]').forEach(button => button.addEventListener('click', async () => {
     const item = savedTests[Number(button.dataset.testDelete)];
     const ok = await confirmModal({ title: 'Excluir teste salvo', message: `Excluir o teste "${item.name}" do catálogo? O histórico será preservado.`, confirmText: 'Excluir', danger: true });
     if (!ok) return;
-    try { await api('/api/tests/delete', post({ id: item.id })); if (loadedHttpTest?.id === item.id) { loadedHttpTest = null; updateTestContext('http'); } if (loadedScriptTest?.id === item.id) { loadedScriptTest = null; updateTestContext('script'); } await loadTests(); notify('Teste removido do catálogo.'); } catch (error) { notify(error.message, true); }
+    try {
+      await api('/api/tests/delete', post({ id: item.id }));
+      if (loadedHttpTest?.id === item.id) { loadedHttpTest = null; updateTestContext('http'); }
+      if (loadedScriptTest?.id === item.id) { loadedScriptTest = null; updateTestContext('script'); }
+      await loadTests();
+      notify('Teste removido do catálogo.');
+    } catch (error) { notify(error.message, true); }
   }));
 }
+
 function applyRememberedHttpKeys(config) {
   for (const name of config.queryParamNames || []) addQueryRow(name);
   for (const name of config.headerNames || []) addHeaderRow(name);
@@ -724,16 +1282,17 @@ function applyRememberedHttpKeys(config) {
   if (config.usesJsonBody) reminders.push('corpo JSON');
   if (reminders.length) contextMessage('http', `Preencha novamente: ${reminders.join(', ')}.`);
 }
+
 async function prepareTest(item) {
   await loadSystems();
   const config = item.settings;
   if (config.systemId && !systems.find(s => s.id === config.systemId)?.environments.some(e => e.id === config.environmentId)) { notify('O sistema ou ambiente salvo não está disponível. Atualize o cadastro antes de preparar o teste.', true); return; }
   if (item.kind === 'http') {
-    form.reset(); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+    form.reset(); setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
     systemSelect.value = config.systemId || ''; updateRunEnvironment();
     if (config.systemId) { environmentSelect.value = config.environmentId; updateBase(); form.elements.path.value = config.path || ''; updateRunEnvironment(); }
     else { form.elements.url.value = config.url; form.elements.environment.value = config.environment; form.elements.production.checked = config.production; updateProduction(); }
-    for (const key of ['method','vus','duration','ramp','p95','errorPct']) form.elements[key].value = config[key];
+    for (const key of ['method', 'vus', 'duration', 'ramp', 'p95', 'errorPct']) form.elements[key].value = config[key];
     form.elements.expectedStatus.value = config.expectedStatus ?? '';
     form.elements.expectedBody.value = config.expectedBody ?? '';
     updateBodyAvailability(); syncPresetButtons(); loadedHttpTest = item; updateTestContext('http');
@@ -754,6 +1313,7 @@ async function prepareTest(item) {
     navigate('scripts');
   }
 }
+
 async function repeatRun(run) {
   await loadSystems();
   const c = run.config || {};
@@ -775,7 +1335,7 @@ async function repeatRun(run) {
     notify('Script carregado para ajuste e nova execução.');
     return;
   }
-  form.reset(); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+  form.reset(); setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
   const matchedEnv = c.systemId ? systems.find(s => s.id === c.systemId)?.environments.find(e => e.id === c.environmentId) : null;
   systemSelect.value = matchedEnv ? c.systemId : ''; updateRunEnvironment();
   if (matchedEnv) {
@@ -792,7 +1352,7 @@ async function repeatRun(run) {
   } else {
     form.elements.url.value = c.url || ''; form.elements.environment.value = c.environment || ''; form.elements.production.checked = Boolean(c.production); updateProduction();
   }
-  for (const key of ['method','vus','duration','ramp','p95','errorPct']) if (c[key] != null) form.elements[key].value = c[key];
+  for (const key of ['method', 'vus', 'duration', 'ramp', 'p95', 'errorPct']) if (c[key] != null) form.elements[key].value = c[key];
   form.elements.expectedStatus.value = c.expectedStatus ?? '';
   form.elements.expectedBody.value = c.expectedBody ?? '';
   updateBodyAvailability(); syncPresetButtons();
@@ -801,3 +1361,13 @@ async function repeatRun(run) {
   navigate('new');
   notify('Configuração carregada para ajuste e nova execução.');
 }
+
+// Initialization
+updateThemeButton();
+updateBodyAvailability();
+syncPresetButtons();
+const initialView = viewFromHash();
+if (initialView !== 'overview') navigate(initialView, { updateHash: false });
+Promise.all([loadSystems(), loadTests(), loadScripts()]).then(() => updateOverviewDashboard());
+refresh();
+setInterval(refresh, 2000);
