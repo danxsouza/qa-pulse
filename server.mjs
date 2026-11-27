@@ -16,7 +16,7 @@ const catalog = createCatalog(join(root, 'output', 'sistemas.json'));
 const port = Number(process.env.PORT || 4317);
 let active = null;
 let starting = false;
-const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
 
 export function validate(input) {
   let url;
