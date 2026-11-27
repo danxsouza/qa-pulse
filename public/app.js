@@ -63,7 +63,58 @@ $('#confirm-run').addEventListener('click', async () => {
   finally { button.disabled = false; }
 });
 $('#stop').addEventListener('click', async () => { $('#stop').disabled = true; try { await api('/api/stop', post({})); } catch (error) { window.alert(error.message); } finally { $('#stop').disabled = false; } });
-function summary(run) {
+function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, danger = false }) {
+  const left = 6, top = 10, width = 308, height = 88, bottomY = top + height;
+  if (!points.length) {
+    return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
+  }
+  const minT = points[0].t, maxT = points[points.length - 1].t, spanT = Math.max(maxT - minT, 1);
+  const maxVal = Math.max(...points.map(p => p.v), threshold ?? 0, 1);
+  const xFor = t => (left + ((t - minT) / spanT) * width).toFixed(1);
+  const yFor = (v, max) => (top + height - (Math.max(0, v) / max) * height).toFixed(1);
+  let lineCoords, areaCoords, dotMarkup;
+  if (points.length === 1) {
+    const y = yFor(points[0].v, maxVal);
+    lineCoords = `${left},${y} ${(left + width).toFixed(1)},${y}`;
+    areaCoords = `${left},${bottomY} ${left},${y} ${(left + width).toFixed(1)},${y} ${(left + width).toFixed(1)},${bottomY}`;
+    dotMarkup = `<circle class="chart-dot" cx="${(left + width / 2).toFixed(1)}" cy="${y}" r="3.5" />`;
+  } else {
+    lineCoords = points.map(p => `${xFor(p.t)},${yFor(p.v, maxVal)}`).join(' ');
+    areaCoords = `${xFor(points[0].t)},${bottomY} ${lineCoords} ${xFor(points[points.length - 1].t)},${bottomY}`;
+    const last = points[points.length - 1];
+    dotMarkup = `<circle class="chart-dot" cx="${xFor(last.t)}" cy="${yFor(last.v, maxVal)}" r="3" />`;
+  }
+  let secondaryMarkup = '';
+  if (secondaryPoints.length) {
+    const maxSec = Math.max(...secondaryPoints.map(p => p.v), 1);
+    const secCoords = secondaryPoints.length === 1
+      ? `${left},${yFor(secondaryPoints[0].v, maxSec)} ${(left + width).toFixed(1)},${yFor(secondaryPoints[0].v, maxSec)}`
+      : secondaryPoints.map(p => `${xFor(p.t)},${yFor(p.v, maxSec)}`).join(' ');
+    secondaryMarkup = `<polyline class="chart-line-secondary" points="${secCoords}" />`;
+  }
+  const thresholdMarkup = threshold != null && Number.isFinite(threshold)
+    ? `<line class="chart-threshold" x1="${left}" y1="${yFor(threshold, maxVal)}" x2="${left + width}" y2="${yFor(threshold, maxVal)}" />`
+    : '';
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title><line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(`${minT}s`)}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(`${maxT}s`)}</text></svg></figure>`;
+}
+function renderCharts(run) {
+  if (!Array.isArray(run.series) || !run.series.length) {
+    return run.status === 'executando' ? '<p class="detail-note">Coletando pontos para os gráficos em tempo real...</p>' : '';
+  }
+  const p95Points = run.series.filter(p => p.p95 != null).map(p => ({ t: p.t, v: p.p95 }));
+  const lastP95 = p95Points.length ? p95Points[p95Points.length - 1].v : null;
+  const p95Danger = p95Points.some(p => p.v >= run.config.p95);
+  const rpsPoints = run.series.map(p => ({ t: p.t, v: p.rps }));
+  const vuPoints = run.series.map(p => ({ t: p.t, v: p.vus }));
+  const peakRps = Math.max(...rpsPoints.map(p => p.v), 0);
+  const peakVus = Math.max(...vuPoints.map(p => p.v), 0);
+  const lastRps = rpsPoints[rpsPoints.length - 1]?.v ?? 0;
+  const errPoints = run.series.map(p => ({ t: p.t, v: p.errorPct }));
+  const lastErr = errPoints[errPoints.length - 1]?.v ?? 0;
+  const errDanger = errPoints.some(p => p.v > run.config.errorPct) || run.metrics.errors > 0;
+  return `<div class="charts">${svgChart({ title: 'Latência p95', caption: `Limite < ${run.config.p95} ms`, latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`, points: p95Points, threshold: run.config.p95, danger: p95Danger })}${svgChart({ title: 'Vazão e VUs', caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`, latestLabel: `${lastRps.toFixed(1)} req/s`, points: rpsPoints, secondaryPoints: vuPoints })}${svgChart({ title: 'Erros HTTP', caption: `Limite ≤ ${run.config.errorPct}%`, latestLabel: `${lastErr.toFixed(1)}%`, points: errPoints, threshold: run.config.errorPct, danger: errDanger })}</div>`;
+}
+function summary(run, { actions = true } = {}) {
   const metrics = run.summary?.metrics || {};
   const duration = metrics.http_req_duration;
   const failed = metrics.http_req_failed;
@@ -77,13 +128,16 @@ function summary(run) {
   const requests = finalRequests ?? run.metrics.requests;
   const rps = finalRps ?? run.metrics.rps;
   const badge = ['falhou', 'limites excedidos'].includes(run.status) ? 'bad' : '';
-  return `<div class="run-top"><div><h2>${esc(run.config.method)} ${esc(run.config.url)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div><p class="detail-note">Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}`}</p>${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  const reportActions = actions && run.k6Report
+    ? `<div class="run-report-actions"><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a></div>`
+    : '';
+  return `<div class="run-top"><div><h2>${esc(run.config.method)} ${esc(run.config.url)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}<p class="detail-note">Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
 function renderHistory() {
   const list = $('#history-list');
   if (!records.length) { list.innerHTML = '<div class="card empty">Nenhuma execução salva ainda.</div>'; return; }
-  list.innerHTML = records.map((run, index) => `<button class="card run-card history-button" data-index="${index}" aria-label="Abrir execução ${esc(run.config.environment)} de ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}">${summary(run)}</button>`).join('');
+  list.innerHTML = records.map((run, index) => `<button class="card run-card history-button" data-index="${index}" aria-label="Abrir execução ${esc(run.config.environment)} de ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}">${summary(run, { actions: false })}</button>`).join('');
   list.querySelectorAll('[data-index]').forEach(button => button.addEventListener('click', () => { selected = records[Number(button.dataset.index)]; navigate('execution'); }));
 }
 async function refresh() {

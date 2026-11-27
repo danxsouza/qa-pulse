@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { validate, validateRequest, scriptFor, createServer, selectFolder } from '../server.mjs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { validate, validateRequest, scriptFor, createServer, selectFolder, recordPoint, buildSeries } from '../server.mjs';
 const valid = { url: 'http://localhost:1234/', method: 'GET', environment: 'teste', production: false, vus: 2, duration: 1, ramp: 0, p95: 500, errorPct: 1 };
 test('valida o destino, limites e confirmação de produção', () => {
   assert.equal(validate(valid).vus, 2);
@@ -91,4 +94,52 @@ test('valida corpo, Bearer e cabeçalhos sem colocar valores no script', () => {
     { jsonBody: '{' }
   ]) assert.throws(() => validateRequest(input, 'POST'));
   assert.throws(() => validateRequest({ jsonBody: '{}' }, 'GET'));
+});
+test('agrega pontos por segundo, propaga VUs e compacta séries longas', () => {
+  const startedAt = '2026-11-27T14:00:00.000Z';
+  const run = { startedAt, metrics: { requests: 0, errors: 0, vus: 0 }, samples: [], buckets: new Map() };
+  recordPoint(run, { type: 'Point', metric: 'vus', data: { time: '2026-11-27T14:00:00.100Z', value: 4 } });
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.200Z', value: 1 } });
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.400Z', value: 1 } });
+  recordPoint(run, { type: 'Point', metric: 'http_req_failed', data: { time: '2026-11-27T14:00:00.400Z', value: 1 } });
+  recordPoint(run, { type: 'Point', metric: 'http_req_duration', data: { time: '2026-11-27T14:00:00.400Z', value: 120.4 } });
+  recordPoint(run, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:02.100Z', value: 3 } });
+  recordPoint(run, { type: 'Point', metric: 'http_req_duration', data: { time: '2026-11-27T14:00:02.100Z', value: 50.2 } });
+
+  const series = buildSeries(run.buckets);
+  assert.equal(series.length, 3);
+  assert.deepEqual(series[0], { t: 0, rps: 2, p95: 120.4, errorPct: 50, errors: 1, vus: 4 });
+  assert.deepEqual(series[1], { t: 1, rps: 0, p95: null, errorPct: 0, errors: 0, vus: 4 });
+  assert.deepEqual(series[2], { t: 2, rps: 3, p95: 50.2, errorPct: 0, errors: 0, vus: 4 });
+
+  const longRun = { startedAt, metrics: { requests: 0, errors: 0, vus: 0 }, samples: [], buckets: new Map() };
+  recordPoint(longRun, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:00:00.000Z', value: 1 } });
+  recordPoint(longRun, { type: 'Point', metric: 'http_reqs', data: { time: '2026-11-27T14:04:00.000Z', value: 3 } });
+  const compacted = buildSeries(longRun.buckets);
+  assert.ok(compacted.length > 0 && compacted.length <= 120);
+  assert.equal(compacted[compacted.length - 1].t, 240);
+});
+test('serve relatório HTML do k6 em sandbox e retorna 404 quando ausente', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qa-pulse-report-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const id = '11111111-2222-3333-4444-555555555555';
+  await writeFile(join(dir, `${id}.k6.html`), '<!doctype html><html><body>k6 report</body></html>');
+
+  const server = createServer({ outputDir: dir });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  const inlineRes = await fetch(`${url}/api/runs/${id}/k6-report`);
+  assert.equal(inlineRes.status, 200);
+  assert.match(inlineRes.headers.get('content-security-policy') || '', /sandbox allow-scripts/);
+  assert.equal(inlineRes.headers.get('content-disposition'), null);
+  assert.match(await inlineRes.text(), /k6 report/);
+
+  const downloadRes = await fetch(`${url}/api/runs/${id}/k6-report?download=1`);
+  assert.equal(downloadRes.status, 200);
+  assert.equal(downloadRes.headers.get('content-disposition'), `attachment; filename="k6-relatorio-${id}.html"`);
+
+  const missingRes = await fetch(`${url}/api/runs/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/k6-report`);
+  assert.equal(missingRes.status, 404);
 });
