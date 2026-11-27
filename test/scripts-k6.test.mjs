@@ -18,6 +18,25 @@ test('guarda scripts individualmente e rejeita nomes e variáveis reservadas', a
   assert.throws(() => validateVariables([{ name: 'TOKEN', value: '1' }, { name: 'token', value: '2' }]));
   assert.equal(validateVariables([{ name: 'API_TOKEN', value: 'segredo' }]).API_TOKEN, 'segredo');
 });
+test('gera script editável com configuração e valores temporários separados', async t => {
+  const dir = await fixture(t);
+  const server = createServer({ outputDir: join(dir, 'execucoes') });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const input = { url: 'https://example.com/api', environment: 'teste', production: false, method: 'POST', vus: 3, duration: 10, ramp: 2, p95: 500, errorPct: 1, token: 'segredo-ficticio', jsonBody: '{"nome":"privado"}', queryParams: [{ name: 'id', value: 'privado' }], headers: [] };
+  const response = await fetch(base + '/api/scripts/from-http', { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  assert.equal(response.status, 200);
+  const generated = await response.json();
+  assert.match(generated.source, /__ENV\.PULSE_BASE_URL/);
+  assert.match(generated.source, /__ENV\.PULSE_REQUEST/);
+  assert.match(generated.source, /"target": 3/);
+  assert.ok(!generated.source.includes('segredo-ficticio'));
+  assert.ok(!generated.source.includes('privado'));
+  assert.equal(generated.request.headers.Authorization, 'Bearer segredo-ficticio');
+  assert.equal(generated.request.body, input.jsonBody);
+  assert.equal(generated.request.query, 'id=privado');
+  assert.equal(generated.target.url, input.url);
+});
 test('executa o script revisado no k6, com variáveis temporárias e confirmação de produção', { skip: spawnSync('k6', ['version']).status !== 0 }, async t => {
   const dir = await fixture(t), out = join(dir, 'execucoes');
   let received;

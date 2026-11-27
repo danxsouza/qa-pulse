@@ -1719,6 +1719,28 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
 }
 
 /* Scripts */
+.mode-switch {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.mode-switch [aria-pressed=true] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.script-source.script-editor {
+  width: 100%;
+  max-height: none;
+  min-height: 320px;
+  resize: vertical;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+}
+
 .script-card {
   margin-top: 24px;
 }

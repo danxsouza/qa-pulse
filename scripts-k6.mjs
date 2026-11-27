@@ -11,7 +11,7 @@ export function validateVariables(input) {
     if (!entry || typeof entry.name !== 'string' || typeof entry.value !== 'string') throw new Error('Variável inválida.');
     const name = entry.name.trim(), upper = name.toUpperCase();
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(name) || upper.startsWith('K6_') || upper.startsWith('QA_PULSE_') || upper === 'PULSE_BASE_URL' || seen.has(upper)) throw new Error('Nome de variável inválido, duplicado ou reservado.');
-    if (entry.value.length > 4096 || entry.value.includes('\0')) throw new Error('Valor de variável inválido.');
+    if (entry.value.length > (upper === 'PULSE_REQUEST' ? 131072 : 4096) || entry.value.includes('\0')) throw new Error('Valor de variável inválido.');
     seen.add(upper); vars[name] = entry.value;
   }
   return vars;

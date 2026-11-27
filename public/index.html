@@ -257,90 +257,15 @@
         <div id="test-list" class="stack test-list"></div>
       </section>
 
-      <section id="view-scripts" class="view" hidden>
-        <div class="page-heading">
-          <div>
-            <div class="eyebrow">ARQUIVOS LOCAIS</div>
-            <h1>Scripts k6</h1>
-            <p>Importe e execute scripts independentes de fontes confiáveis.</p>
-          </div>
-        </div>
-        <div class="notice danger">
-          <strong>Revise o código antes de executar</strong>
-          <p>Scripts podem acessar a rede e arquivos disponíveis ao processo, importar código e gerar arquivos. A URL escolhida é apenas contexto: o painel não garante quais destinos o script acessará. Use apenas scripts confiáveis e destinos autorizados.</p>
-        </div>
-        <form id="script-import" class="card form-card script-card">
-          <h2>Importar script</h2>
-          <p>Selecione um arquivo .js de até 128 KB. A cópia será salva localmente; não inclua segredos no código.</p>
-          <label>Arquivo JavaScript<input name="file" type="file" accept=".js,text/javascript" required></label>
-          <div class="actions"><button class="button primary" type="submit">Importar arquivo</button></div>
-          <div class="error" id="script-import-error" role="alert"></div>
-        </form>
-        <div class="card form-card">
-          <h2>Preparar execução</h2>
-          <p>O script define sua própria carga, duração, limites e redirecionamentos.</p>
-          <form id="script-form">
-            <div class="grid">
-              <label class="wide">Script<select id="script-select" name="scriptId" required><option value="">Selecione um script</option></select></label>
-              <div class="wide">
-                <h3>Conteúdo do script</h3>
-                <p class="hint">Confira o código e as dependências antes de confiar nele. Apenas o arquivo importado é copiado.</p>
-                <pre id="script-source" class="script-source">Selecione um script para visualizar.</pre>
-              </div>
-              <label>Sistema<select id="script-system" name="systemId"><option value="">Destino avulso</option></select></label>
-              <label id="script-environment-label" hidden>Ambiente cadastrado<select id="script-environment" name="environmentId"></select></label>
-              <div id="script-base" class="wide hint" hidden></div>
-              <div id="script-manual" class="wide grid">
-                <label>Ambiente<input name="environment" maxlength="80" required placeholder="Ex.: homologação"></label>
-                <label>URL declarada<input name="url" type="url" required placeholder="https://exemplo.com"><small>O script decide se usará PULSE_BASE_URL.</small></label>
-                <label class="wide check"><input name="production" type="checkbox"> Este é um ambiente de produção</label>
-              </div>
-              <div class="wide">
-                <h3>Variáveis da execução</h3>
-                <p class="hint">A URL declarada fica disponível em PULSE_BASE_URL. Valores adicionais não são salvos pelo painel, mas o script pode expô-los.</p>
-                <div id="script-vars"></div>
-                <button id="add-script-var" class="button subtle" type="button">
-                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-                  <span>Adicionar variável</span>
-                </button>
-              </div>
-            </div>
-            <div id="script-production-warning" class="notice danger" hidden>
-              <strong>Atenção: produção</strong>
-              <p>Digite PRODUÇÃO para confirmar a execução.</p>
-              <label>Confirmação<input name="productionConfirmation" autocomplete="off"></label>
-            </div>
-            <label class="check script-trust"><input name="trusted" type="checkbox" required> Revisei o script e confio em sua origem e comportamento.</label>
-            <div id="script-error" class="error" role="alert"></div>
-            <div id="script-test-context" class="hint test-context" hidden></div>
-            <button id="detach-script-test" class="button subtle" type="button" hidden>Desvincular teste salvo</button>
-            <div class="actions">
-              <button id="save-script-test" class="button subtle" type="button">Salvar no catálogo</button>
-              <button class="button primary" type="submit">Revisar execução</button>
-            </div>
-            <div id="script-run-preview" class="notice" hidden aria-live="polite">
-              <h3>Prévia da execução</h3>
-              <div id="script-preview-content"></div>
-              <p>Os destinos reais e efeitos dependem do código. Valores das variáveis estão ocultos.</p>
-              <div class="actions">
-                <button id="script-confirm" class="button primary" type="button">
-                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-                  <span>Iniciar script</span>
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      </section>
-
       <section id="view-new" class="view" hidden>
         <div class="page-heading">
           <div>
             <div class="eyebrow">CONFIGURAÇÃO</div>
             <h1>Novo teste</h1>
-            <p>Defina um teste HTTP simples para executar com o k6.</p>
+            <p>Configure um teste HTTP ou crie um fluxo completo em JavaScript para o k6.</p>
           </div>
         </div>
+        <div class="mode-switch" role="group" aria-label="Modo de criação do teste"><button type="button" class="button subtle" id="mode-visual" aria-pressed="true">Visual</button><button type="button" class="button subtle" id="mode-script" aria-pressed="false">Script k6</button></div>
         <form id="form">
           <div class="card form-card">
             <h2>Destino</h2>
@@ -441,8 +366,11 @@
           <div class="actions">
             <button type="button" class="button subtle" data-go="overview">Cancelar</button>
             <button id="save-http-test" type="button" class="button subtle">Salvar no catálogo</button>
+            <button id="show-generated-script" type="button" class="button subtle">Ver script gerado</button>
             <button type="submit" class="button primary">Revisar teste</button>
           </div>
+
+          <section id="generated-script-preview" class="card form-card" hidden><h2>Script gerado</h2><p>Se alterar o formulário, gere a prévia novamente. Valores da requisição ficam em uma variável temporária.</p><pre id="generated-script-source" class="script-source"></pre><div class="actions"><button id="edit-generated-script" type="button" class="button subtle">Criar script editável</button></div></section>
 
           <section id="request-preview" class="card form-card preview" hidden aria-live="polite">
             <h2>Prévia da execução</h2>
@@ -456,6 +384,82 @@
             </div>
           </section>
         </form>
+      <section id="view-scripts" hidden>
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">ARQUIVOS LOCAIS</div>
+            <h2>Scripts k6</h2>
+            <p>Importe e execute scripts independentes de fontes confiáveis.</p>
+          </div>
+        </div>
+        <div class="notice danger">
+          <strong>Revise o código antes de executar</strong>
+          <p>Scripts podem acessar a rede e arquivos disponíveis ao processo, importar código e gerar arquivos. A URL escolhida é apenas contexto: o painel não garante quais destinos o script acessará. Use apenas scripts confiáveis e destinos autorizados.</p>
+        </div>
+        <form id="script-import" class="card form-card script-card">
+          <h2>Importar script</h2>
+          <p>Selecione um arquivo .js de até 128 KB. A cópia será salva localmente; não inclua segredos no código.</p>
+          <label>Arquivo JavaScript<input name="file" type="file" accept=".js,text/javascript" required></label>
+          <div class="actions"><button class="button primary" type="submit">Importar arquivo</button></div>
+          <div class="error" id="script-import-error" role="alert"></div>
+        </form>
+        <div class="card form-card">
+          <h2>Preparar execução</h2>
+          <p>O script define sua própria carga, duração, limites e redirecionamentos.</p>
+          <form id="script-form">
+            <div class="grid">
+              <label class="wide">Script<select id="script-select" name="scriptId" required><option value="">Selecione um script</option></select></label>
+              <div class="wide">
+                <h3>Conteúdo do script</h3>
+                <p class="hint">Confira o código e as dependências antes de confiar nele. Apenas o arquivo importado é copiado.</p>
+                <label for="script-name">Nome do arquivo</label><input id="script-name" type="text" maxlength="120" value="novo-teste.js" spellcheck="false"><label for="script-source">Código JavaScript</label><textarea id="script-source" class="script-source script-editor" rows="18" spellcheck="false" placeholder="Escreva ou cole seu script k6 aqui"></textarea><p class="hint">Ao salvar, uma nova versão é criada. Não inclua segredos no código.</p><div class="actions"><button id="new-script" class="button subtle" type="button">Novo script</button><button id="save-script-source" class="button subtle" type="button">Salvar versão do script</button></div>
+              </div>
+              <label>Sistema<select id="script-system" name="systemId"><option value="">Destino avulso</option></select></label>
+              <label id="script-environment-label" hidden>Ambiente cadastrado<select id="script-environment" name="environmentId"></select></label>
+              <div id="script-base" class="wide hint" hidden></div>
+              <div id="script-manual" class="wide grid">
+                <label>Ambiente<input name="environment" maxlength="80" required placeholder="Ex.: homologação"></label>
+                <label>URL declarada<input name="url" type="url" required placeholder="https://exemplo.com"><small>O script decide se usará PULSE_BASE_URL.</small></label>
+                <label class="wide check"><input name="production" type="checkbox"> Este é um ambiente de produção</label>
+              </div>
+              <div class="wide">
+                <h3>Variáveis da execução</h3>
+                <p class="hint">A URL declarada fica disponível em PULSE_BASE_URL. Valores adicionais não são salvos pelo painel, mas o script pode expô-los.</p>
+                <div id="script-vars"></div>
+                <button id="add-script-var" class="button subtle" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  <span>Adicionar variável</span>
+                </button>
+              </div>
+            </div>
+            <div id="script-production-warning" class="notice danger" hidden>
+              <strong>Atenção: produção</strong>
+              <p>Digite PRODUÇÃO para confirmar a execução.</p>
+              <label>Confirmação<input name="productionConfirmation" autocomplete="off"></label>
+            </div>
+            <label class="check script-trust"><input name="trusted" type="checkbox" required> Revisei o script e confio em sua origem e comportamento.</label>
+            <div id="script-error" class="error" role="alert"></div>
+            <div id="script-test-context" class="hint test-context" hidden></div>
+            <button id="detach-script-test" class="button subtle" type="button" hidden>Desvincular teste salvo</button>
+            <div class="actions">
+              <button id="save-script-test" class="button subtle" type="button">Salvar no catálogo</button>
+              <button class="button primary" type="submit">Revisar execução</button>
+            </div>
+            <div id="script-run-preview" class="notice" hidden aria-live="polite">
+              <h3>Prévia da execução</h3>
+              <div id="script-preview-content"></div>
+              <p>Os destinos reais e efeitos dependem do código. Valores das variáveis estão ocultos.</p>
+              <div class="actions">
+                <button id="script-confirm" class="button primary" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                  <span>Iniciar script</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
       </section>
 
       <section id="view-execution" class="view" hidden>
