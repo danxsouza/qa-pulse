@@ -1,0 +1,122 @@
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+const output = join(root, 'output', 'execucoes');
+const port = Number(process.env.PORT || 4317);
+let active = null;
+let starting = false;
+const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+
+export function validate(input) {
+  let url;
+  try { url = new URL(input.url); } catch { throw new Error('Informe uma URL HTTP ou HTTPS válida.'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Use uma URL HTTP ou HTTPS sem credenciais.');
+  if (url.search || url.hash) throw new Error('Nesta versão, a URL não pode conter parâmetros ou fragmentos.');
+  const method = String(input.method || '').toUpperCase();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Método HTTP inválido.');
+  const number = (key, min, max) => {
+    const value = Number(input[key]);
+    if (!Number.isFinite(value) || value < min || value > max || (key !== 'errorPct' && !Number.isInteger(value))) throw new Error(`Valor inválido para ${key} (${min} a ${max}).`);
+    return value;
+  };
+  const environment = String(input.environment || '').trim();
+  if (!environment || environment.length > 80) throw new Error('Informe o ambiente (até 80 caracteres).');
+  if (input.production !== true && input.production !== false) throw new Error('Informe se o ambiente é de produção.');
+  if (input.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
+  return { url: url.href, method, environment, production: input.production, vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100) };
+}
+
+export function scriptFor(c) {
+  return `import http from 'k6/http';\nexport const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nexport default function () { http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}); }\n`;
+}
+function k6Status() {
+  const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
+  return result.status === 0 ? { available: true, version: result.stdout.trim() } : { available: false, version: null };
+}
+async function save(run) { await mkdir(output, { recursive: true }); await writeFile(join(output, `${run.id}.json`), JSON.stringify(run, null, 2)); }
+async function history() {
+  let names; try { names = await readdir(output); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const entries = await Promise.all(names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n)).map(async n => { try { return JSON.parse(await readFile(join(output, n), 'utf8')); } catch { return null; } }));
+  return entries.filter(Boolean).sort ( (a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+function publicRun(run) {
+  if (!run) return null;
+  const { child, samples, ...data } = run;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
+  return { ...data, metrics };
+}
+async function start(config) {
+  if (active || starting) throw new Error('Já existe uma execução em andamento.');
+  starting = true;
+  try {
+  if (!k6Status().available) throw new Error('k6 não encontrado no PATH. Instale o k6 e reinicie o QA Pulse.');
+  const id = randomUUID();
+  await mkdir(output, { recursive: true });
+  const scriptPath = join(output, `${id}.js`);
+  const summaryPath = join(output, `${id}.summary.tmp`);
+  await writeFile(scriptPath, scriptFor(config));
+  const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, samples: [] };
+  active = run;
+  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], { stdio: ['ignore', 'pipe', 'pipe'] });
+  run.child = child;
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-4000); });
+  createInterface({ input: child.stdout }).on('line', line => {
+    let event; try { event = JSON.parse(line); } catch { return; }
+    if (event.type !== 'Point') return;
+    const value = event.data.value;
+    if (event.metric === 'http_reqs') run.metrics.requests += value;
+    if (event.metric === 'http_req_failed') run.metrics.errors += value;
+    if (event.metric === 'vus') run.metrics.vus = value;
+    if (event.metric === 'http_req_duration') { run.samples.push(value); if (run.samples.length > 10000) run.samples.shift(); }
+  });
+  child.on('error', error => { run.message = error.message; });
+  child.on('close', async (code, signal) => {
+    run.endedAt = new Date().toISOString();
+    try { run.summary = JSON.parse(await readFile(summaryPath, 'utf8')); } catch { /* interrupted or unable to produce a summary */ }
+    run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
+    run.message = run.message || (run.status === 'falhou' ? (stderr.trim() || `k6 encerrou com código ${code ?? signal}.`) : null);
+    try { await save(publicRun(run)); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
+    const { unlink } = await import('node:fs/promises');
+    await Promise.allSettled([unlink(scriptPath), unlink(summaryPath)]);
+    if (active === run) active = null;
+  });
+  return publicRun(run);
+  } finally { starting = false; }
+}
+function reply(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
+async function body(req) {
+  let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 16384) throw new Error('Dados muito grandes.'); }
+  try { return JSON.parse(text); } catch { throw new Error('Dados inválidos.'); }
+}
+export function createServer() {
+  return http.createServer(async (req, res) => {
+    try {
+      const host = req.headers.host || '';
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) return reply(res, 403, { error: 'Host não permitido.' });
+      if (req.method !== 'GET') {
+        const origin = req.headers.origin;
+        if (!origin || origin !== `http://${host}` || !req.headers['content-type']?.startsWith('application/json')) return reply(res, 403, { error: 'Origem não permitida.' });
+      }
+      const path = new URL(req.url, `http://${host}`).pathname;
+      if (req.method === 'GET' && types[path]) { const [file, type] = types[path]; res.writeHead(200, { 'Content-Type': type, 'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(join(root, 'public', file))); }
+      if (req.method === 'GET' && path === '/api/status') return reply(res, 200, { k6: k6Status(), active: publicRun(active) });
+      if (req.method === 'GET' && path === '/api/history') return reply(res, 200, await history());
+      if (req.method === 'POST' && path === '/api/run') { const config = validate(await body(req)); return reply(res, 201, await start(config)); }
+      if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
+      return reply(res, 404, { error: 'Não encontrado.' });
+    } catch (error) { return reply(res, 400, { error: error.message }); }
+  });
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const server = createServer(); server.listen(port, '127.0.0.1', () => console.log(`QA Pulse disponível em http://localhost:${port}`));
+  const shutdown = () => { if (active) active.child.kill('SIGINT'); server.close(); };
+  process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+}
