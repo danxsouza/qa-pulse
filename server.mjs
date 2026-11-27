@@ -39,7 +39,21 @@ export function validate(input) {
   const rawExpectedBody = input.expectedBody == null ? '' : String(input.expectedBody);
   if (rawExpectedBody.trim() && rawExpectedBody.length > 200) throw new Error('Trecho esperado no corpo deve ter até 200 caracteres.');
   const expectedBody = rawExpectedBody.trim() ? rawExpectedBody : '';
-  return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100), ...(expectedStatus ? { expectedStatus } : {}), ...(expectedBody ? { expectedBody } : {}) };
+  let profile;
+  if (input.stages !== undefined) {
+    if (!Array.isArray(input.stages) || input.stages.length < 1 || input.stages.length > 20) throw new Error('Informe entre 1 e 20 etapas.');
+    const stages = input.stages.map(stage => {
+      if (!stage || !['string', 'number'].includes(typeof stage.duration) || !['string', 'number'].includes(typeof stage.target) || String(stage.duration).trim() === '' || String(stage.target).trim() === '') throw new Error('Preencha duração e VUs de cada etapa.');
+      const duration = Number(stage.duration), target = Number(stage.target);
+      if (!Number.isInteger(duration) || duration < 1 || duration > 3600 || !Number.isInteger(target) || target < 0 || target > 200) throw new Error('Cada etapa deve durar de 1 a 3600 segundos e ter entre 0 e 200 VUs.');
+      return { duration, target };
+    });
+    const total = stages.reduce((sum, stage) => sum + stage.duration, 0);
+    const peak = Math.max(...stages.map(stage => stage.target));
+    if (total > 3600 || peak === 0) throw new Error('A soma das etapas deve ser de até 3600 segundos e ao menos uma etapa deve ter VUs.');
+    profile = { stages, vus: peak, duration: total, ramp: 0 };
+  } else profile = { vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600) };
+  return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), ...profile, p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100), ...(expectedStatus ? { expectedStatus } : {}), ...(expectedBody ? { expectedBody } : {}) };
 }
 
 export function validateRequest(input, method) {
@@ -88,7 +102,38 @@ export function scriptFor(c, { editable = false } = {}) {
   const call = `request.query ? http.request(${JSON.stringify(c.method)}, ${url} + "?" + request.query, request.body, { headers: request.headers, redirects: 0 }) : http.request(${JSON.stringify(c.method)}, ${url}, request.body, { headers: request.headers, redirects: 0 })`;
   const imports = checks.length ? `import http from 'k6/http';\nimport { check } from 'k6';\n` : `import http from 'k6/http';\n`;
   const exec = checks.length ? `const res = ${call}; check(res, { ${checks.join(', ')} });` : `${call};`;
-  return `${imports}export const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } }, null, editable ? 2 : 0)};\nconst request = JSON.parse(__ENV.${editable ? 'PULSE_REQUEST' : 'QA_PULSE_REQUEST'} || '{}');\nexport default function () { ${exec} }\n`;
+  const stages = c.stages ? c.stages.map(stage => ({ duration: `${stage.duration}s`, target: stage.target })) : [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }];
+  return `${imports}export const options = ${JSON.stringify({ stages, thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } }, null, editable ? 2 : 0)};\nconst request = JSON.parse(__ENV.${editable ? 'PULSE_REQUEST' : 'QA_PULSE_REQUEST'} || '{}');\nexport default function () { ${exec} }\n`;
+}
+
+// Only accept the exact generated program; never evaluate arbitrary JavaScript.
+export function visualFromScript(source) {
+  const unsupported = () => { throw new Error('Este script contém código ou opções que não podem ser representados no modo visual sem perda.'); };
+  if (typeof source !== 'string' || Buffer.byteLength(source, 'utf8') > 131072) return unsupported();
+  const marker = 'export const options = ', endMarker = ";\nconst request = JSON.parse(__ENV.PULSE_REQUEST || '{}');";
+  const start = source.indexOf(marker), end = source.indexOf(endMarker, start);
+  if (start < 0 || end < 0) return unsupported();
+  let options;
+  try { options = JSON.parse(source.slice(start + marker.length, end)); } catch { return unsupported(); }
+  if (!options || !Array.isArray(options.stages) || !options.thresholds) return unsupported();
+  const stages = options.stages.map(stage => {
+    if (!stage || typeof stage.duration !== 'string' || !/^\d+s$/.test(stage.duration)) return unsupported();
+    return { duration: Number(stage.duration.slice(0, -1)), target: stage.target };
+  });
+  const latency = options.thresholds.http_req_duration?.[0], errors = options.thresholds.http_req_failed?.[0];
+  const p95 = /^p\(95\)<(\d+)$/.exec(latency || ''), rate = /^rate<=((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/i.exec(errors || '');
+  const method = /http\.request\("(GET|POST|PUT|PATCH|DELETE)", __ENV\.PULSE_BASE_URL/.exec(source);
+  if (!p95 || !rate || !method) return unsupported();
+  const status = /"status HTTP esperado": r => r\.status === (\d+)/.exec(source);
+  const body = /"corpo contém trecho esperado": r => typeof r\.body === "string" && r\.body\.includes\(("(?:\\.|[^"\\])*")\)/.exec(source);
+  let expectedBody;
+  try { expectedBody = body ? JSON.parse(body[1]) : ''; } catch { return unsupported(); }
+  const candidate = { url: 'http://localhost/', environment: 'conversão', production: false, method: method[1], stages, p95: Number(p95[1]), errorPct: Number(rate[1]) * 100, expectedStatus: status?.[1], expectedBody };
+  let config;
+  try { config = validate(candidate); } catch { return unsupported(); }
+  const normalized = source.slice(0, start + marker.length) + JSON.stringify(options, null, 2) + source.slice(end);
+  if (scriptFor(config, { editable: true }) !== normalized) return unsupported();
+  return { method: config.method, stages: config.stages, p95: config.p95, errorPct: config.errorPct, expectedStatus: config.expectedStatus || '', expectedBody: config.expectedBody || '' };
 }
 function k6Status() {
   const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
@@ -482,6 +527,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
             vus: config.vus,
             duration: config.duration,
             ramp: config.ramp,
+            ...(config.stages ? { stages: config.stages } : {}),
             p95: config.p95,
             errorPct: config.errorPct,
             ...(config.expectedStatus ? { expectedStatus: config.expectedStatus } : {}),
@@ -527,6 +573,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         const request = validateRequest(input, config.method);
         return reply(res, 200, { source: scriptFor(config, { editable: true }), request, target: { url: config.url, environment: config.environment, production: config.production } });
       }
+      if (req.method === 'POST' && path === '/api/scripts/to-http') return reply(res, 200, visualFromScript((await body(req, 270000)).source));
       if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = { ...validate(input.systemId ? resolveTarget(await catalog.read(), input) : input), ...await linkedTest(input, 'http') }; const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });

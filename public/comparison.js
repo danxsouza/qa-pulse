@@ -43,6 +43,8 @@ export function compareRuns(base, current) {
     warnings.push('Em scripts, o destino é declarado e o código pode usar outros destinos; variáveis e opções efetivas não são registradas integralmente.');
   } else {
     compare('method', 'Método HTTP'); compare('vus', 'Usuários virtuais'); compare('duration', 'Duração do patamar'); compare('ramp', 'Rampa'); compare('p95', 'Limite de latência'); compare('errorPct', 'Limite de erros');
+    const profile = c => Array.isArray(c.stages) ? c.stages : [...(Number(c.ramp) ? [{ duration: Number(c.ramp), target: Number(c.vus) }] : []), { duration: Number(c.duration), target: Number(c.vus) }];
+    if (JSON.stringify(profile(a)) !== JSON.stringify(profile(b))) warnings.push('Perfil de carga: as etapas são diferentes.');
     warnings.push('Cabeçalhos, autenticação e corpo não são registrados no histórico e podem ser diferentes.');
   }
   if (![base.status, current.status].every(status => status === 'concluído' || status === 'limites excedidos')) warnings.push('Há execução interrompida, com falha ou incompleta; seus resultados podem não ser comparáveis.');

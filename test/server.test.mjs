@@ -4,7 +4,7 @@ import http from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validate, validateRequest, scriptFor, createServer, selectFolder, recordPoint, buildSeries } from '../server.mjs';
+import { validate, validateRequest, scriptFor, visualFromScript, createServer, selectFolder, recordPoint, buildSeries } from '../server.mjs';
 const valid = { url: 'http://localhost:1234/', method: 'GET', environment: 'teste', production: false, vus: 2, duration: 1, ramp: 0, p95: 500, errorPct: 1 };
 test('valida o destino, limites e confirmação de produção', () => {
   assert.equal(validate(valid).vus, 2);
@@ -16,6 +16,25 @@ test('gera cenário e limites para o k6', () => {
   assert.match(script, /http\.request\("GET", "http:\/\/localhost:1234\/", request.body/);
   assert.match(script, /p\(95\)<500/);
   assert.match(script, /rate<=0\.01/);
+});
+test('valida etapas e preserva a sequência no script gerado', () => {
+  const stages = [{ duration: 10, target: 5 }, { duration: 20, target: 5 }, { duration: 5, target: 0 }];
+  const config = validate({ ...valid, stages });
+  assert.deepEqual(config.stages, stages);
+  assert.equal(config.vus, 5);
+  assert.deepEqual(JSON.parse(scriptFor(config).split('export const options = ')[1].split(';\n')[0]).stages, stages.map(s => ({ ...s, duration: `${s.duration}s` })));
+  for (const bad of [[], [{ duration: 1, target: 0 }], [{ duration: 3601, target: 1 }], [{ duration: 2, target: 201 }], [{ duration: '', target: 1 }], [{ duration: 3600, target: 1 }, { duration: 1, target: 0 }]]) assert.throws(() => validate({ ...valid, stages: bad }));
+});
+test('converte somente scripts gerados representáveis sem perda', () => {
+  const config = validate({ ...valid, stages: [{ duration: 2, target: 10 }, { duration: 3, target: 0 }], expectedStatus: 200, expectedBody: 'resposta "ok"' });
+  const source = scriptFor(config, { editable: true });
+  const converted = visualFromScript(source);
+  assert.deepEqual(converted.stages, config.stages);
+  assert.equal(converted.expectedBody, config.expectedBody);
+  assert.equal(converted.expectedStatus, 200);
+  assert.throws(() => visualFromScript(source + '\nconsole.log("extra");'));
+  assert.throws(() => visualFromScript(source.replace('"stages": [', '"iterations": 20, "stages": [')));
+  assert.throws(() => visualFromScript('export default function () {}'));
 });
 test('bloqueia requisições de outras origens e hosts', async t => {
   const server = createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
