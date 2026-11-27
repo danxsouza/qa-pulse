@@ -38,6 +38,7 @@ let lastOverviewSig = '';
 let lastK6Sig = '';
 let fieldUid = 0;
 const expandedHistoryIds = new Set();
+const activeRunTab = new Map();
 
 const form = $('#form');
 const previewBox = $('#request-preview');
@@ -360,13 +361,49 @@ function formatRunTitle(run) {
   return `<span class="method-badge ${methodBadgeClass(method)}">${esc(method)}</span><span class="url-text">${esc(c.url || '')}</span>`;
 }
 
-function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, thresholdLabel = null, primaryLegend = '', secondaryLegend = '', danger = false, formatTick = t => `${t}s` }) {
+function metricVal(metric, key) {
+  const v = metric?.[key] ?? metric?.values?.[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || !Number.isFinite(bytes)) return '—';
+  const abs = Math.abs(bytes);
+  if (abs < 1000) return `${bytes.toFixed(0)} B`;
+  if (abs < 1e6) return `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(bytes / 1e3)} KB`;
+  if (abs < 1e9) return `${new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(bytes / 1e6)} MB`;
+  return `${new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(bytes / 1e9)} GB`;
+}
+
+function formatBytesRate(bytesPerSec) {
+  if (bytesPerSec == null || !Number.isFinite(bytesPerSec)) return '—';
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+function formatMs(val, digits = 1) {
+  if (val == null || !Number.isFinite(val)) return '—';
+  const maxDigits = val > 0 && val < 0.1 ? 3 : digits;
+  return `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: maxDigits }).format(val)} ms`;
+}
+
+function formatCompactMs(val) {
+  if (val == null || !Number.isFinite(val)) return '—';
+  if (val === 0) return '0';
+  if (val < 1) return val.toFixed(2);
+  if (val < 10) return val.toFixed(1);
+  return val.toFixed(0);
+}
+
+function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, thresholdLabel = null, primaryLegend = '', secondaryLegend = '', sharedScale = false, danger = false, formatTick = t => `${t}s` }) {
   const left = 6, top = 10, width = 308, height = 88, bottomY = top + height;
   if (!points.length) {
     return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
   }
   const minT = points[0].t, maxT = points[points.length - 1].t, spanT = Math.max(maxT - minT, 1);
-  const maxVal = Math.max(...points.map(p => p.v), threshold ?? 0, 1);
+  const rawMax = sharedScale && secondaryPoints.length
+    ? Math.max(...points.map(p => p.v), ...secondaryPoints.map(p => p.v), threshold ?? 0, 0)
+    : Math.max(...points.map(p => p.v), threshold ?? 0, 0);
+  const maxVal = rawMax > 0 ? rawMax : 1;
   const xFor = t => (left + ((t - minT) / spanT) * width).toFixed(1);
   const yFor = (v, max) => (top + height - (Math.max(0, v) / max) * height).toFixed(1);
   const gridMarkup = [0.25, 0.5, 0.75]
@@ -390,7 +427,8 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
   }
   let secondaryMarkup = '';
   if (secondaryPoints.length) {
-    const maxSec = Math.max(...secondaryPoints.map(p => p.v), 1);
+    const rawSecMax = Math.max(...secondaryPoints.map(p => p.v), 0);
+    const maxSec = sharedScale ? maxVal : (rawSecMax > 0 ? rawSecMax : 1);
     const secCoords = secondaryPoints.length === 1
       ? `${left},${yFor(secondaryPoints[0].v, maxSec)} ${(left + width).toFixed(1)},${yFor(secondaryPoints[0].v, maxSec)}`
       : secondaryPoints.map(p => `${xFor(p.t)},${yFor(p.v, maxSec)}`).join(' ');
@@ -409,46 +447,368 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
   return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
 }
 
-function renderCharts(run) {
+function svgPercentileChart({ title, caption, latestLabel, metric, danger = false }) {
+  const specs = [
+    ['Mín', 'min'],
+    ['Med', 'med'],
+    ['Méd', 'avg'],
+    ['p90', 'p(90)'],
+    ['p95', 'p(95)'],
+    ['Máx', 'max']
+  ];
+  const bars = specs.map(([label, key]) => ({ label, value: metricVal(metric, key) })).filter(item => item.value != null);
+  if (!bars.length) {
+    return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
+  }
+  const left = 10, top = 24, bottomY = 98, height = bottomY - top, width = 300;
+  const rawMax = Math.max(...bars.map(b => b.value), 0);
+  const maxVal = rawMax > 0 ? rawMax : 1;
+  const step = width / bars.length;
+  const barW = Math.min(30, step * 0.56);
+  const gridMarkup = [0.25, 0.5, 0.75]
+    .map(r => `<line class="chart-grid" x1="${left}" y1="${(top + height * r).toFixed(1)}" x2="${left + width}" y2="${(top + height * r).toFixed(1)}" />`)
+    .join('');
+  const rectsMarkup = bars.map((b, i) => {
+    const cx = left + step * (i + 0.5);
+    const x = (cx - barW / 2).toFixed(1);
+    const barH = b.value > 0 ? Math.max(2, (b.value / maxVal) * height) : 1;
+    const y = (bottomY - barH).toFixed(1);
+    return `<rect class="chart-bar" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" /><text class="chart-bar-val" x="${cx.toFixed(1)}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatCompactMs(b.value))}</text><text class="chart-label" x="${cx.toFixed(1)}" y="114" text-anchor="middle">${esc(b.label)}</text>`;
+  }).join('');
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${rectsMarkup}</svg></figure>`;
+}
+
+function svgTransferBarChart({ rxRate, txRate, rxTotal, txTotal }) {
+  const rx = rxRate ?? 0, tx = txRate ?? 0;
+  const maxVal = Math.max(rx, tx, 1);
+  const bottomY = 98, top = 24, height = bottomY - top;
+  const bars = [
+    { label: 'Recebido', rate: rx, total: rxTotal, cls: 'chart-bar', cx: 95 },
+    { label: 'Enviado', rate: tx, total: txTotal, cls: 'chart-bar-secondary', cx: 225 }
+  ];
+  const markup = bars.map(b => {
+    const barH = b.rate > 0 ? Math.max(3, (b.rate / maxVal) * height) : 1;
+    const y = (bottomY - barH).toFixed(1);
+    return `<rect class="${b.cls}" x="${b.cx - 28}" y="${y}" width="56" height="${barH.toFixed(1)}" rx="4" /><text class="chart-bar-val" x="${b.cx}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatBytesRate(b.rate))}</text><text class="chart-label" x="${b.cx}" y="114" text-anchor="middle">${esc(b.label)} (${esc(formatBytes(b.total))})</text>`;
+  }).join('');
+  return `<figure class="chart-card"><figcaption class="chart-head"><div><strong>Taxa de Transferência</strong><span>Recebido vs. Enviado</span></div><strong class="chart-value">${esc(formatBytesRate(rx + tx))}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="Taxa de Transferência de Rede"><title>Taxa de Transferência de Rede</title><line class="chart-axis" x1="10" y1="${bottomY}" x2="310" y2="${bottomY}" />${markup}</svg></figure>`;
+}
+
+const HTTP_PHASES = [
+  { key: 'http_req_blocked', label: 'Bloqueio (blocked)', p95Key: 'blockedP95', avgKey: 'blockedAvg', cls: 'blocked', desc: 'Espera por slot de conexão TCP' },
+  { key: 'http_req_connecting', label: 'Conexão TCP (connecting)', p95Key: 'connectingP95', avgKey: 'connectingAvg', cls: 'connecting', desc: 'Estabelecimento da conexão TCP' },
+  { key: 'http_req_tls_handshaking', label: 'Handshake TLS (tls)', p95Key: 'tlsP95', avgKey: 'tlsAvg', cls: 'tls', desc: 'Negociação do certificado SSL/TLS' },
+  { key: 'http_req_sending', label: 'Envio (sending)', p95Key: 'sendingP95', avgKey: 'sendingAvg', cls: 'sending', desc: 'Envio dos dados da requisição' },
+  { key: 'http_req_waiting', label: 'Espera / TTFB (waiting)', p95Key: 'waitingP95', avgKey: 'waitingAvg', cls: 'waiting', desc: 'Tempo até o primeiro byte do servidor' },
+  { key: 'http_req_receiving', label: 'Recebimento (receiving)', p95Key: 'receivingP95', avgKey: 'receivingAvg', cls: 'receiving', desc: 'Download do corpo da resposta' }
+];
+
+function renderOverviewCharts(run) {
   if (!Array.isArray(run.series) || !run.series.length) {
     return run.status === 'executando' ? '<p class="detail-note">Coletando pontos para os gráficos em tempo real...</p>' : '';
   }
+  const summaryMetrics = run.summary?.metrics || {};
   const p95Points = run.series.filter(p => p.p95 != null).map(p => ({ t: p.t, v: p.p95 }));
+  const avgPoints = run.series.filter(p => p.avg != null).map(p => ({ t: p.t, v: p.avg }));
   const lastP95 = p95Points.length ? p95Points[p95Points.length - 1].v : null;
   const p95Danger = run.config.mode !== 'script' && p95Points.some(p => p.v >= run.config.p95);
+
   const rpsPoints = run.series.map(p => ({ t: p.t, v: p.rps }));
   const vuPoints = run.series.map(p => ({ t: p.t, v: p.vus }));
   const peakRps = Math.max(...rpsPoints.map(p => p.v), 0);
   const peakVus = Math.max(...vuPoints.map(p => p.v), 0);
   const lastRps = rpsPoints[rpsPoints.length - 1]?.v ?? 0;
+
   const errPoints = run.series.map(p => ({ t: p.t, v: p.errorPct }));
   const lastErr = errPoints[errPoints.length - 1]?.v ?? 0;
   const errDanger = errPoints.some(p => p.v > run.config.errorPct) || run.metrics.errors > 0;
-  return `<div class="charts">${svgChart({
-    title: 'Latência p95',
-    caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite < ${run.config.p95} ms`,
-    latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`,
-    points: p95Points,
-    threshold: run.config.p95,
-    thresholdLabel: run.config.p95 != null ? `${run.config.p95} ms` : null,
-    danger: p95Danger
-  })}${svgChart({
-    title: 'Vazão e VUs',
-    caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`,
-    latestLabel: `${lastRps.toFixed(1)} req/s`,
-    points: rpsPoints,
-    secondaryPoints: vuPoints,
-    primaryLegend: 'Vazão (req/s)',
-    secondaryLegend: 'VUs ativos'
-  })}${svgChart({
-    title: 'Erros HTTP',
-    caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite ≤ ${run.config.errorPct}%`,
-    latestLabel: `${lastErr.toFixed(1)}%`,
-    points: errPoints,
-    threshold: run.config.errorPct,
-    thresholdLabel: run.config.errorPct != null ? `${run.config.errorPct}%` : null,
-    danger: errDanger
-  })}</div>`;
+
+  const cards = [
+    svgChart({
+      title: 'Latência HTTP',
+      caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite < ${run.config.p95} ms`,
+      latestLabel: lastP95 == null ? '—' : `${lastP95.toFixed(0)} ms`,
+      points: p95Points,
+      secondaryPoints: avgPoints,
+      primaryLegend: 'p95',
+      secondaryLegend: 'Média',
+      sharedScale: true,
+      threshold: run.config.p95,
+      thresholdLabel: run.config.p95 != null ? `${run.config.p95} ms` : null,
+      danger: p95Danger
+    }),
+    svgChart({
+      title: 'Vazão e VUs',
+      caption: `Pico ${peakRps.toFixed(1)} req/s · ${peakVus} VUs`,
+      latestLabel: `${lastRps.toFixed(1)} req/s`,
+      points: rpsPoints,
+      secondaryPoints: vuPoints,
+      primaryLegend: 'Vazão (req/s)',
+      secondaryLegend: 'VUs ativos'
+    }),
+    svgChart({
+      title: 'Erros HTTP',
+      caption: run.config.mode === 'script' ? 'Limites definidos no script' : `Limite ≤ ${run.config.errorPct}%`,
+      latestLabel: `${lastErr.toFixed(1)}%`,
+      points: errPoints,
+      threshold: run.config.errorPct,
+      thresholdLabel: run.config.errorPct != null ? `${run.config.errorPct}%` : null,
+      danger: errDanger
+    })
+  ];
+
+  // 4. Taxa de transferência (data_received / data_sent)
+  const hasTransferSeries = run.series.some(p => p.rxRate != null);
+  if (hasTransferSeries) {
+    const rxPoints = run.series.map(p => ({ t: p.t, v: (p.rxRate || 0) / 1000 }));
+    const txPoints = run.series.map(p => ({ t: p.t, v: (p.txRate || 0) / 1000 }));
+    const rxAvg = metricVal(summaryMetrics.data_received, 'rate') ?? run.metrics.rxRate;
+    const rxTot = metricVal(summaryMetrics.data_received, 'count') ?? run.metrics.dataReceived;
+    const txTot = metricVal(summaryMetrics.data_sent, 'count') ?? run.metrics.dataSent;
+    cards.push(svgChart({
+      title: 'Taxa de Transferência',
+      caption: `Rec: ${formatBytes(rxTot)} · Env: ${formatBytes(txTot)}`,
+      latestLabel: formatBytesRate(rxAvg),
+      points: rxPoints,
+      secondaryPoints: txPoints,
+      primaryLegend: 'Recebido (KB/s)',
+      secondaryLegend: 'Enviado (KB/s)',
+      sharedScale: true
+    }));
+  } else if (summaryMetrics.data_received || summaryMetrics.data_sent) {
+    cards.push(svgTransferBarChart({
+      rxRate: metricVal(summaryMetrics.data_received, 'rate'),
+      txRate: metricVal(summaryMetrics.data_sent, 'rate'),
+      rxTotal: metricVal(summaryMetrics.data_received, 'count'),
+      txTotal: metricVal(summaryMetrics.data_sent, 'count')
+    }));
+  }
+
+  // 5. Duração da Iteração (iteration_duration)
+  const iterP95Points = run.series.filter(p => p.iterP95 != null).map(p => ({ t: p.t, v: p.iterP95 }));
+  const iterAvgPoints = run.series.filter(p => p.iterAvg != null).map(p => ({ t: p.t, v: p.iterAvg }));
+  if (iterP95Points.length) {
+    const lastIter = iterP95Points[iterP95Points.length - 1].v;
+    cards.push(svgChart({
+      title: 'Duração da Iteração',
+      caption: 'Tempo completo de cada iteração',
+      latestLabel: `${lastIter.toFixed(0)} ms`,
+      points: iterP95Points,
+      secondaryPoints: iterAvgPoints,
+      primaryLegend: 'p95',
+      secondaryLegend: 'Média',
+      sharedScale: true
+    }));
+  } else if (summaryMetrics.iteration_duration) {
+    const avgIter = metricVal(summaryMetrics.iteration_duration, 'avg');
+    cards.push(svgPercentileChart({
+      title: 'Duração da Iteração',
+      caption: 'Distribuição final (ms)',
+      latestLabel: formatMs(avgIter),
+      metric: summaryMetrics.iteration_duration
+    }));
+  }
+
+  // 6. Percentis de Latência HTTP (resumo final) ou Taxa de Iterações (ao vivo)
+  if (summaryMetrics.http_req_duration) {
+    const medDur = metricVal(summaryMetrics.http_req_duration, 'med');
+    cards.push(svgPercentileChart({
+      title: 'Percentis de Latência',
+      caption: 'Mín · Med · Média · p90 · p95 · Máx (ms)',
+      latestLabel: `Med ${formatMs(medDur, 0)}`,
+      metric: summaryMetrics.http_req_duration,
+      danger: p95Danger
+    }));
+  } else if (run.series.some(p => p.iterRate != null)) {
+    const iterRatePoints = run.series.map(p => ({ t: p.t, v: p.iterRate || 0 }));
+    const lastIterRate = iterRatePoints[iterRatePoints.length - 1]?.v ?? 0;
+    cards.push(svgChart({
+      title: 'Taxa de Iterações',
+      caption: 'Iterações concluídas por segundo',
+      latestLabel: `${lastIterRate.toFixed(1)} iter/s`,
+      points: iterRatePoints
+    }));
+  }
+
+  return `<div class="charts">${cards.join('')}</div>`;
+}
+
+function renderTimingsTab(run) {
+  const summaryMetrics = run.summary?.metrics || {};
+  const series = Array.isArray(run.series) ? run.series : [];
+
+  const phaseData = HTTP_PHASES.map(phase => {
+    const m = summaryMetrics[phase.key];
+    let avg = metricVal(m, 'avg');
+    let p95 = metricVal(m, 'p(95)');
+    let max = metricVal(m, 'max');
+    if (avg == null && series.length) {
+      const vals = series.map(p => p[phase.avgKey]).filter(v => v != null);
+      if (vals.length) avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    }
+    if (p95 == null && series.length) {
+      const p95Vals = series.map(p => p[phase.p95Key]).filter(v => v != null);
+      if (p95Vals.length) p95 = p95Vals[p95Vals.length - 1];
+    }
+    return { ...phase, metric: m, avg: avg ?? 0, p95, max };
+  });
+
+  const totalAvg = phaseData.reduce((acc, p) => acc + p.avg, 0);
+  let cursor = 0;
+  const segmentsMarkup = totalAvg > 0
+    ? phaseData.map(p => {
+        if (p.avg <= 0) return '';
+        const w = (p.avg / totalAvg) * 600;
+        const rect = `<rect class="wf-seg wf-${p.cls}" x="${cursor.toFixed(2)}" y="0" width="${Math.max(w, 1).toFixed(2)}" height="18"><title>${esc(`${p.label}: ${formatMs(p.avg)} (${((p.avg / totalAvg) * 100).toFixed(1)}%)`)}</title></rect>`;
+        cursor += w;
+        return rect;
+      }).join('')
+    : '';
+
+  const breakdownHtml = `<div class="timing-breakdown">
+    <div class="timing-breakdown-head">
+      <strong>Decomposição média do tempo HTTP (Waterfall)</strong>
+      <span>Soma média das fases: ${formatMs(totalAvg)}</span>
+    </div>
+    <div class="waterfall-bar">
+      <svg class="waterfall-svg" viewBox="0 0 600 18" preserveAspectRatio="none" role="img" aria-label="Decomposição média das fases HTTP">${segmentsMarkup}</svg>
+    </div>
+    <div class="waterfall-legend">
+      ${phaseData.map(p => {
+        const share = totalAvg > 0 ? ((p.avg / totalAvg) * 100).toFixed(1) : '0.0';
+        return `<div class="waterfall-item"><span class="wf-dot wf-${p.cls}" aria-hidden="true"></span><div class="waterfall-item-text"><strong>${esc(p.label)} · ${share}%</strong><span>Méd: ${formatMs(p.avg)} · p95: ${formatMs(p.p95)} · Máx: ${formatMs(p.max)}</span></div></div>`;
+      }).join('')}
+    </div>
+  </div>`;
+
+  const chartsMarkup = phaseData.map(phase => {
+    const p95Points = series.filter(p => p[phase.p95Key] != null).map(p => ({ t: p.t, v: p[phase.p95Key] }));
+    const avgPoints = series.filter(p => p[phase.avgKey] != null).map(p => ({ t: p.t, v: p[phase.avgKey] }));
+    if (p95Points.length) {
+      const last = p95Points[p95Points.length - 1].v;
+      return svgChart({
+        title: phase.label,
+        caption: phase.desc,
+        latestLabel: formatMs(last),
+        points: p95Points,
+        secondaryPoints: avgPoints,
+        primaryLegend: 'p95',
+        secondaryLegend: 'Média',
+        sharedScale: true
+      });
+    }
+    if (phase.metric) {
+      return svgPercentileChart({
+        title: phase.label,
+        caption: `${phase.desc} (ms)`,
+        latestLabel: `Méd ${formatMs(metricVal(phase.metric, 'avg'))}`,
+        metric: phase.metric
+      });
+    }
+    return `<figure class="chart-card"><figcaption class="chart-head"><div><strong>${esc(phase.label)}</strong><span>${esc(phase.desc)}</span></div><strong class="chart-value">—</strong></figcaption><div class="chart-empty">Sem amostras nesta fase.</div></figure>`;
+  }).join('');
+
+  return `${breakdownHtml}<div class="charts">${chartsMarkup}</div>`;
+}
+
+const KNOWN_TRENDS = [
+  ['http_req_duration', 'Duração total da requisição'],
+  ['http_req_duration{expected_response:true}', 'Duração de respostas esperadas'],
+  ['http_req_waiting', 'Espera / TTFB do servidor'],
+  ['http_req_blocked', 'Bloqueio de conexão TCP'],
+  ['http_req_connecting', 'Tempo de conexão TCP'],
+  ['http_req_tls_handshaking', 'Handshake SSL/TLS'],
+  ['http_req_sending', 'Envio da requisição'],
+  ['http_req_receiving', 'Recebimento da resposta'],
+  ['iteration_duration', 'Duração da iteração']
+];
+
+const KNOWN_OTHER_METRICS = [
+  ['http_reqs', 'Requisições HTTP', 'Counter'],
+  ['iterations', 'Iterações concluídas', 'Counter'],
+  ['data_received', 'Dados recebidos', 'Counter'],
+  ['data_sent', 'Dados enviados', 'Counter'],
+  ['http_req_failed', 'Taxa de falha HTTP', 'Rate'],
+  ['vus', 'Usuários virtuais (VUs)', 'Gauge'],
+  ['vus_max', 'VUs máximos alocados', 'Gauge'],
+  ['checks', 'Verificações (Checks)', 'Rate']
+];
+
+function renderSummaryTab(run) {
+  const metrics = run.summary?.metrics;
+  if (!metrics) {
+    return `<div class="summary-table-card"><p class="hint">${run.status === 'executando' ? 'As tabelas estatísticas finais (mín, mediana, média, p90, p95 e máx) serão exibidas assim que o k6 concluir o resumo.' : 'Resumo estatístico do k6 indisponível para esta execução.'}</p></div>`;
+  }
+
+  const trendKeys = new Set(KNOWN_TRENDS.map(([k]) => k));
+  const extraTrends = Object.entries(metrics)
+    .filter(([k, m]) => !trendKeys.has(k) && metricVal(m, 'avg') != null && metricVal(m, 'p(95)') != null)
+    .map(([k]) => [k, k]);
+  const trendRows = [...KNOWN_TRENDS, ...extraTrends]
+    .filter(([k]) => metrics[k])
+    .map(([key, label]) => {
+      const m = metrics[key];
+      return `<tr><th scope="row">${esc(label)}<span class="k6-metric-code">${esc(key)}</span></th><td>${formatMs(metricVal(m, 'min'))}</td><td>${formatMs(metricVal(m, 'med'))}</td><td>${formatMs(metricVal(m, 'avg'))}</td><td>${formatMs(metricVal(m, 'p(90)'))}</td><td>${formatMs(metricVal(m, 'p(95)'))}</td><td>${formatMs(metricVal(m, 'max'))}</td></tr>`;
+    }).join('');
+
+  const otherKeys = new Set(KNOWN_OTHER_METRICS.map(([k]) => k));
+  const extraOthers = Object.entries(metrics)
+    .filter(([k]) => !otherKeys.has(k) && !trendKeys.has(k) && !extraTrends.some(([ek]) => ek === k))
+    .map(([k, m]) => [k, k, metricVal(m, 'count') != null ? 'Counter' : (metricVal(m, 'rate') != null || metricVal(m, 'passes') != null) ? 'Rate' : 'Gauge']);
+
+  const otherRows = [...KNOWN_OTHER_METRICS, ...extraOthers]
+    .filter(([k]) => metrics[k])
+    .map(([key, label, kind]) => {
+      const m = metrics[key];
+      let valText = '—', rateText = '—';
+      if (key === 'data_received' || key === 'data_sent') {
+        valText = formatBytes(metricVal(m, 'count'));
+        rateText = formatBytesRate(metricVal(m, 'rate'));
+      } else if (kind === 'Counter') {
+        const count = metricVal(m, 'count');
+        const rate = metricVal(m, 'rate');
+        valText = count == null ? '—' : Number(count).toLocaleString('pt-BR');
+        rateText = rate == null ? '—' : `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(rate)}/s`;
+      } else if (kind === 'Rate') {
+        const rate = metricVal(m, 'rate') ?? metricVal(m, 'value');
+        const passes = metricVal(m, 'passes');
+        const fails = metricVal(m, 'fails');
+        valText = rate == null ? '—' : `${(rate * 100).toFixed(2)}%`;
+        if (passes != null && fails != null) {
+          rateText = key === 'http_req_failed'
+            ? `${passes.toLocaleString('pt-BR')} falha(s) · ${fails.toLocaleString('pt-BR')} ok`
+            : `${passes.toLocaleString('pt-BR')} ok · ${fails.toLocaleString('pt-BR')} falha(s)`;
+        }
+      } else {
+        const val = metricVal(m, 'value');
+        const min = metricVal(m, 'min');
+        const max = metricVal(m, 'max');
+        valText = val == null ? '—' : Number(val).toLocaleString('pt-BR');
+        rateText = min != null && max != null ? `mín ${min} · máx ${max}` : '—';
+      }
+      return `<tr><th scope="row">${esc(label)}<span class="k6-metric-code">${esc(key)}</span></th><td>${esc(kind)}</td><td>${esc(valText)}</td><td>${esc(rateText)}</td></tr>`;
+    }).join('');
+
+  return `<div class="summary-tables-grid">
+    <div class="summary-table-card">
+      <h3>Métricas de Tempo (Trends)</h3>
+      <div class="k6-summary-wrap">
+        <table class="k6-summary-table">
+          <thead><tr><th scope="col">Métrica</th><th scope="col">Mín</th><th scope="col">Mediana</th><th scope="col">Média</th><th scope="col">p(90)</th><th scope="col">p(95)</th><th scope="col">Máx</th></tr></thead>
+          <tbody>${trendRows}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="summary-table-card">
+      <h3>Contadores, Taxas e VUs (Counters, Rates &amp; Gauges)</h3>
+      <div class="k6-summary-wrap">
+        <table class="k6-summary-table">
+          <thead><tr><th scope="col">Métrica</th><th scope="col">Tipo</th><th scope="col">Valor / Total</th><th scope="col">Taxa / Detalhe</th></tr></thead>
+          <tbody>${otherRows}</tbody>
+        </table>
+      </div>
+    </div>
+  </div>`;
 }
 
 const statusHints = { erro_rede: 'Erro de rede / timeout', '200': '200 OK', '201': '201 Created', '204': '204 No Content', '400': '400 Bad Request', '401': '401 Não autorizado', '403': '403 Proibido', '404': '404 Não encontrado', '422': '422 Inválido', '429': '429 Rate limit', '500': '500 Erro interno', '502': '502 Bad Gateway', '503': '503 Indisponível', '504': '504 Gateway Timeout' };
@@ -486,25 +846,51 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   const duration = metrics.http_req_duration;
   const failed = metrics.http_req_failed;
   const threshold = (metric, name) => { const value = metric?.thresholds?.[name]; return typeof value === 'boolean' ? (value ? 'Excedido' : 'Atingido') : value && typeof value.ok === 'boolean' ? (value.ok ? 'Atingido' : 'Excedido') : 'Indisponível'; };
-  const finalP95 = duration?.['p(95)'] ?? duration?.values?.['p(95)'];
-  const finalRate = failed?.rate ?? failed?.values?.rate;
-  const finalRequests = metrics.http_reqs?.count ?? metrics.http_reqs?.values?.count;
-  const finalRps = metrics.http_reqs?.rate ?? metrics.http_reqs?.values?.rate;
-  const p95 = finalP95 ?? run.metrics.p95;
-  const errors = finalRate != null ? finalRate * 100 : run.metrics.requests ? run.metrics.errors / run.metrics.requests * 100 : null;
-  const requests = finalRequests ?? run.metrics.requests;
-  const rps = finalRps ?? run.metrics.rps;
+
+  const requests = metricVal(metrics.http_reqs, 'count') ?? run.metrics.requests ?? 0;
+  const rps = metricVal(metrics.http_reqs, 'rate') ?? run.metrics.rps ?? 0;
+  const iterations = metricVal(metrics.iterations, 'count') ?? run.metrics.iterations;
+  const iterRate = metricVal(metrics.iterations, 'rate') ?? run.metrics.iterRate;
+  const p95 = metricVal(duration, 'p(95)') ?? run.metrics.p95;
+  const avgDur = metricVal(duration, 'avg');
+  const medDur = metricVal(duration, 'med');
+  const finalRate = metricVal(failed, 'rate') ?? metricVal(failed, 'value');
+  const errors = finalRate != null ? finalRate * 100 : requests ? (run.metrics.errors / requests) * 100 : null;
+  const failedCount = metricVal(failed, 'passes') ?? run.metrics.errors ?? 0;
+  const rxBytes = metricVal(metrics.data_received, 'count') ?? run.metrics.dataReceived;
+  const rxRate = metricVal(metrics.data_received, 'rate') ?? run.metrics.rxRate;
+  const txBytes = metricVal(metrics.data_sent, 'count') ?? run.metrics.dataSent;
+  const txRate = metricVal(metrics.data_sent, 'rate') ?? run.metrics.txRate;
+  const peakRps = Array.isArray(run.series) && run.series.length ? Math.max(...run.series.map(p => p.rps || 0)) : null;
+
   const badgeClass = statusBadgeClass(run.status);
   const reportActions = actions
     ? `<div class="run-report-actions"><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a>` : ''}</div>`
     : '';
-  const chartsHtml = renderCharts(run);
-  const diagHtml = renderDiagnostics(run);
-  const visualDetails = collapsibleCharts
-    ? (chartsHtml || diagHtml ? `<details class="run-details" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary>Gráficos e diagnóstico da execução</summary><div class="run-details-body">${chartsHtml}${diagHtml}</div></details>` : '')
-    : `${chartsHtml}${diagHtml}`;
 
-  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  const currentTab = activeRunTab.get(run.id) || 'overview';
+  const overviewHtml = `${renderOverviewCharts(run)}${renderDiagnostics(run)}`;
+  const timingsHtml = renderTimingsTab(run);
+  const summaryTabHtml = renderSummaryTab(run);
+
+  const tabbedBody = `<div class="run-tabs" role="tablist" aria-label="Visualizações da execução">
+    <button type="button" class="run-tab${currentTab === 'overview' ? ' active' : ''}" role="tab" aria-selected="${currentTab === 'overview' ? 'true' : 'false'}" data-run-id="${esc(run.id)}" data-run-tab="overview">Visão geral</button>
+    <button type="button" class="run-tab${currentTab === 'timings' ? ' active' : ''}" role="tab" aria-selected="${currentTab === 'timings' ? 'true' : 'false'}" data-run-id="${esc(run.id)}" data-run-tab="timings">Tempos HTTP</button>
+    <button type="button" class="run-tab${currentTab === 'summary' ? ' active' : ''}" role="tab" aria-selected="${currentTab === 'summary' ? 'true' : 'false'}" data-run-id="${esc(run.id)}" data-run-tab="summary">Resumo estatístico</button>
+  </div>
+  <div class="run-tabpanel" role="tabpanel" data-run-tabpanel="overview"${currentTab === 'overview' ? '' : ' hidden'}>${overviewHtml}</div>
+  <div class="run-tabpanel" role="tabpanel" data-run-tabpanel="timings"${currentTab === 'timings' ? '' : ' hidden'}>${timingsHtml}</div>
+  <div class="run-tabpanel" role="tabpanel" data-run-tabpanel="summary"${currentTab === 'summary' ? '' : ' hidden'}>${summaryTabHtml}</div>`;
+
+  const visualDetails = collapsibleCharts
+    ? `<details class="run-details" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary>Gráficos, tempos HTTP e resumo estatístico</summary><div class="run-details-body">${tabbedBody}</div></details>`
+    : tabbedBody;
+
+  const iterSub = iterations != null ? `${Number(iterations).toLocaleString('pt-BR')} iter.${iterRate != null ? ` (${Number(iterRate).toFixed(1)}/s)` : ''}` : '—';
+  const rpsSub = peakRps != null ? `Pico ${peakRps.toFixed(1)} req/s · ${run.config.vus ?? run.metrics.vus ?? '—'} VUs` : `${run.config.vus ?? run.metrics.vus ?? '—'} VUs`;
+  const durSub = avgDur != null ? `Méd ${formatMs(avgDur, 0)}${medDur != null ? ` · Mediana ${formatMs(medDur, 0)}` : ''}` : 'Percentil 95';
+
+  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span>Vazão HTTP</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span>Dados recebidos</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span>Dados enviados</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 
 function runSignature(run) {
@@ -523,8 +909,12 @@ function runSignature(run) {
     m.rps ?? '',
     m.p95 ?? '',
     m.vus ?? '',
+    m.iterations ?? '',
+    m.dataReceived ?? '',
+    m.dataSent ?? '',
+    run.summary ? 'S' : 'N',
     sLen,
-    lastS ? `${lastS.t}:${lastS.rps}:${lastS.p95}:${lastS.errorPct}:${lastS.vus}` : '',
+    lastS ? `${lastS.t}:${lastS.rps}:${lastS.p95}:${lastS.errorPct}:${lastS.vus}:${lastS.rxRate ?? ''}` : '',
     run.k6Report ? '1' : '0',
     run.message || '',
     sc,
@@ -776,6 +1166,24 @@ setInterval(() => {
 }, 1000);
 
 document.querySelector('main').addEventListener('click', event => {
+  const tabBtn = event.target.closest('[data-run-tab]');
+  if (tabBtn) {
+    const runId = tabBtn.dataset.runId;
+    const nextTab = tabBtn.dataset.runTab;
+    activeRunTab.set(runId, nextTab);
+    const card = tabBtn.closest('.run-card');
+    if (card) {
+      card.querySelectorAll('[data-run-tab]').forEach(btn => {
+        const active = btn.dataset.runTab === nextTab;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      card.querySelectorAll('[data-run-tabpanel]').forEach(panel => {
+        panel.hidden = panel.dataset.runTabpanel !== nextTab;
+      });
+    }
+    return;
+  }
   const button = event.target.closest('[data-repeat-run]');
   if (!button) return;
   const run = (running && running.id === button.dataset.repeatRun ? running : null) || (selected && selected.id === button.dataset.repeatRun ? selected : null) || records.find(r => r.id === button.dataset.repeatRun);
