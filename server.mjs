@@ -93,12 +93,67 @@ async function start(config) {
   return publicRun(run);
   } finally { starting = false; }
 }
+function runFolderDialog({ command, args, isCancelled }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, 120000);
+    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.on('error', error => { clearTimeout(timer); reject(error); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error('Tempo esgotado ao aguardar a seleção da pasta.'));
+      if (code === 0) {
+        const trimmed = stdout.trim();
+        if (!trimmed) return resolve({ cancelled: true, folder: null });
+        const folder = trimmed.length > 1 && !/^[A-Za-z]:[\\/]+$/.test(trimmed) ? trimmed.replace(/[\\/]+$/, '') : trimmed;
+        return resolve({ cancelled: false, folder });
+      }
+      if (isCancelled(code, stderr)) return resolve({ cancelled: true, folder: null });
+      reject(new Error('Não foi possível abrir o seletor de pastas. Informe o caminho manualmente.'));
+    });
+  });
+}
+export async function selectFolder(platform = process.platform, runner = runFolderDialog) {
+  if (platform === 'darwin') {
+    return runner({
+      command: 'osascript',
+      args: ['-e', 'activate', '-e', 'POSIX path of (choose folder with prompt "Selecione a pasta do QA Agent")'],
+      isCancelled: (code, stderr) => code === 1 && /(-128|User canceled)/i.test(stderr)
+    }).catch(error => {
+      if (error.code === 'ENOENT') throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
+      throw error;
+    });
+  }
+  if (platform === 'win32') {
+    const script = 'Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = "Selecione a pasta do QA Agent"; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath } else { exit 1 }';
+    return runner({
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', script],
+      isCancelled: code => code === 1
+    }).catch(error => {
+      if (error.code === 'ENOENT') throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
+      throw error;
+    });
+  }
+  const candidates = [
+    { command: 'zenity', args: ['--file-selection', '--directory', '--title=Selecione a pasta do QA Agent'], isCancelled: code => code === 1 || code === 5 },
+    { command: 'kdialog', args: ['--getexistingdirectory', '.', '--title', 'Selecione a pasta do QA Agent'], isCancelled: code => code === 1 }
+  ];
+  for (const candidate of candidates) {
+    try { return await runner(candidate); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
+}
 function reply(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
 async function body(req) {
   let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 16384) throw new Error('Dados muito grandes.'); }
   try { return JSON.parse(text); } catch { throw new Error('Dados inválidos.'); }
 }
-export function createServer() {
+export function createServer({ pickFolder = selectFolder } = {}) {
+  let browsing = false;
   return http.createServer(async (req, res) => {
     try {
       const host = req.headers.host || '';
@@ -114,6 +169,13 @@ export function createServer() {
       if (req.method === 'GET' && path === '/api/systems') return reply(res, 200, await catalog.read());
       if (req.method === 'POST' && path === '/api/systems/save') return reply(res, 200, await catalog.save(await body(req)));
       if (req.method === 'POST' && path === '/api/systems/delete') return reply(res, 200, await catalog.remove((await body(req)).id));
+      if (req.method === 'POST' && path === '/api/import/browse') {
+        await body(req);
+        if (browsing) return reply(res, 409, { error: 'Já existe um seletor de pastas aberto.' });
+        browsing = true;
+        try { return reply(res, 200, await pickFolder()); }
+        finally { browsing = false; }
+      }
       if (req.method === 'POST' && path === '/api/import/preview') return reply(res, 200, await previewAgent((await body(req)).folder));
       if (req.method === 'POST' && path === '/api/import/confirm') return reply(res, 200, await catalog.import((await body(req)).systems));
       if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); return reply(res, 201, await start(config)); }

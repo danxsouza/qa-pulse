@@ -117,9 +117,38 @@ $('#system-form').addEventListener('submit', async event => {
   const environments = [...document.querySelectorAll('#environment-fields .env-row')].map(row => ({ id: row.dataset.id, name: row.querySelector('.env-name').value, url: row.querySelector('.env-url').value, production: row.querySelector('.env-production').checked }));
   try { await api('/api/systems/save', post({ id: editing, name: systemForm.elements.name.value, environments })); systemForm.hidden = true; await loadSystems(); } catch (error) { $('#system-error').textContent = error.message; }
 });
-$('#import-form').addEventListener('submit', async event => {
-  event.preventDefault(); $('#import-error').textContent = ''; $('#import-preview').replaceChildren();
-  try { const result = await api('/api/import/preview', post({ folder: event.currentTarget.elements.folder.value })); preview = result.systems; renderPreview(result.ignored); } catch (error) { $('#import-error').textContent = error.message; }
+const importForm = $('#import-form');
+const importFolder = $('#import-folder');
+const browseButton = $('#browse-folder');
+const importSearchButton = $('#import-search');
+function setImportBusy(busy) { browseButton.disabled = busy; importSearchButton.disabled = busy; }
+function clearImportError() { $('#import-error').textContent = ''; importFolder.removeAttribute('aria-invalid'); }
+function showImportError(message) { $('#import-error').textContent = message; importFolder.setAttribute('aria-invalid', 'true'); }
+async function runImportPreview(folder) {
+  clearImportError(); $('#import-preview').replaceChildren(); setImportBusy(true);
+  try { const result = await api('/api/import/preview', post({ folder })); preview = result.systems; renderPreview(result.ignored); }
+  catch (error) { showImportError(error.message); importFolder.focus(); }
+  finally { setImportBusy(false); }
+}
+async function browseImportFolder() {
+  clearImportError(); setImportBusy(true);
+  let selectedFolder = null;
+  try {
+    const result = await api('/api/import/browse', post({}));
+    if (result.cancelled || !result.folder) return;
+    selectedFolder = result.folder;
+    importFolder.value = selectedFolder;
+  } catch (error) { showImportError(error.message); importFolder.focus(); return; }
+  finally { setImportBusy(false); }
+  await runImportPreview(selectedFolder);
+}
+importFolder.addEventListener('input', clearImportError);
+browseButton.addEventListener('click', browseImportFolder);
+importForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const folder = importFolder.value.trim();
+  if (!folder) { await browseImportFolder(); return; }
+  await runImportPreview(folder);
 });
 function renderPreview(ignored) {
   const target = $('#import-preview');
