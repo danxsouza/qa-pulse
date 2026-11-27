@@ -206,7 +206,10 @@ const loadPresets = {
 };
 
 function readStages() {
-  return [...$('#load-stages').querySelectorAll('.stage-row')].map(row => ({ duration: row.querySelector('.stage-duration').value, target: row.querySelector('.stage-target').value }));
+  return [...$('#load-stages').querySelectorAll('.stage-row')].map(row => {
+    const value = row.querySelector('.stage-duration').value;
+    return { duration: value === '' ? '' : Number(value) * Number(row.querySelector('.stage-unit').value), target: row.querySelector('.stage-target').value };
+  });
 }
 function setLoadMode(mode) {
   const staged = mode === 'stages';
@@ -214,7 +217,7 @@ function setLoadMode(mode) {
   $('#simple-load').hidden = staged;
   $('#staged-load').hidden = !staged;
   for (const input of $('#simple-load').querySelectorAll('input')) input.disabled = staged;
-  for (const input of $('#load-stages').querySelectorAll('input')) input.disabled = !staged;
+  for (const input of $('#load-stages').querySelectorAll('input, select')) input.disabled = !staged;
   syncPresetButtons();
 }
 function addLoadStage(stage = { duration: 30, target: 5 }) {
@@ -222,12 +225,16 @@ function addLoadStage(stage = { duration: 30, target: 5 }) {
   if (list.children.length >= 20) { $('#form-error').textContent = 'O limite é de 20 etapas.'; return; }
   const row = document.createElement('div');
   row.className = 'stage-row';
-  row.innerHTML = `<strong class="stage-number"></strong><label>Duração (segundos)<input class="stage-duration" type="number" min="1" max="3600" step="1" required value="${esc(stage.duration)}"></label><label>VUs ao final<input class="stage-target" type="number" min="0" max="200" step="1" required value="${esc(stage.target)}"></label><button type="button" class="button subtle">Remover etapa</button>`;
-  const renumber = () => [...list.children].forEach((item, index) => { item.querySelector('.stage-number').textContent = `Etapa ${index + 1}`; item.querySelector('button').setAttribute('aria-label', `Remover etapa ${index + 1}`); });
+  const seconds = Number(stage.duration);
+  const unit = seconds > 0 && seconds % 3600 === 0 ? 3600 : seconds > 0 && seconds % 60 === 0 ? 60 : 1;
+  row.innerHTML = `<strong class="stage-number"></strong><label>Duração<input class="stage-duration" type="number" min="1" max="${3600 / unit}" step="1" required value="${esc(seconds / unit)}"></label><label>Unidade<select class="stage-unit"><option value="1">Segundos</option><option value="60">Minutos</option><option value="3600">Horas</option></select></label><label>VUs ao final<input class="stage-target" type="number" min="0" max="200" step="1" required value="${esc(stage.target)}"></label><button type="button" class="button subtle">Remover etapa</button>`;
+  row.querySelector('.stage-unit').value = String(unit);
+  row.querySelector('.stage-unit').addEventListener('change', event => { row.querySelector('.stage-duration').max = 3600 / Number(event.target.value); });
+  const renumber = () => [...list.children].forEach((item, index) => { item.querySelector('.stage-number').textContent = `Etapa ${index + 1}`; item.querySelector('.stage-duration').setAttribute('aria-label', `Duração da etapa ${index + 1}`); item.querySelector('.stage-unit').setAttribute('aria-label', `Unidade de duração da etapa ${index + 1}`); item.querySelector('.stage-target').setAttribute('aria-label', `VUs ao final da etapa ${index + 1}`); item.querySelector('button').setAttribute('aria-label', `Remover etapa ${index + 1}`); });
   row.querySelector('button').addEventListener('click', () => { row.remove(); if (!list.children.length) addLoadStage(); renumber(); invalidatePreview(); });
   list.append(row);
   renumber();
-  row.querySelectorAll('input').forEach(input => { input.disabled = $('#load-mode').value !== 'stages'; });
+  row.querySelectorAll('input, select').forEach(input => { input.disabled = $('#load-mode').value !== 'stages'; });
   invalidatePreview();
 }
 function restoreLoadProfile(config) {

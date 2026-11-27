@@ -1727,7 +1727,7 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
 
 .stage-row {
   display: grid;
-  grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(120px, .8fr) minmax(0, 1fr) auto;
   align-items: end;
   gap: 12px;
 }
