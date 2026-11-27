@@ -43,3 +43,55 @@ test('execução vinculada exige confirmação de produção e preserva nome no 
   await post('/api/tests/delete', { id: saved.id });
   const history = await (await fetch(`${base}/api/history`)).json(); assert.equal(history.find(item => item.id === run.id)?.config.testName, 'Teste produção');
 });
+test('catálogo lembra nomes de chaves e rejeita cabeçalhos ou variáveis reservados', async t => {
+  const { dir, post } = await setup(t);
+  const res = await post('/api/tests/save', {
+    name: 'Com chaves',
+    kind: 'http',
+    settings: {
+      ...httpSettings,
+      method: 'POST',
+      queryParamNames: ['status', 'pagina', 'status'],
+      headerNames: ['X-Tenant-Id', 'x-tenant-id', 'Accept'],
+      usesBearer: true,
+      usesJsonBody: true
+    }
+  });
+  assert.equal(res.status, 200);
+  const saved = await res.json();
+  assert.deepEqual(saved.settings.queryParamNames, ['status', 'pagina']);
+  assert.deepEqual(saved.settings.headerNames, ['X-Tenant-Id', 'Accept']);
+  assert.equal(saved.settings.usesBearer, true);
+  assert.equal(saved.settings.usesJsonBody, true);
+
+  assert.equal((await post('/api/tests/save', {
+    name: 'Header proibido',
+    kind: 'http',
+    settings: { ...httpSettings, headerNames: ['Authorization'] }
+  })).status, 400);
+
+  assert.equal((await post('/api/tests/save', {
+    name: 'Query inválida',
+    kind: 'http',
+    settings: { ...httpSettings, queryParamNames: ['inv@lido'] }
+  })).status, 400);
+
+  const script = await (await post('/api/scripts/import', { name: 'vars.js', source: 'export default function () {}' })).json();
+  const sRes = await post('/api/tests/save', {
+    name: 'Script com chaves',
+    kind: 'script',
+    settings: { url: 'http://localhost:1234', environment: 'hml', production: false, scriptId: script.id, variableNames: ['API_TOKEN', 'api_token', 'TENANT'] }
+  });
+  assert.equal(sRes.status, 200);
+  const sSaved = await sRes.json();
+  assert.deepEqual(sSaved.settings.variableNames, ['API_TOKEN', 'TENANT']);
+
+  assert.equal((await post('/api/tests/save', {
+    name: 'Var reservada',
+    kind: 'script',
+    settings: { url: 'http://localhost:1234', environment: 'hml', production: false, scriptId: script.id, variableNames: ['K6_OUT'] }
+  })).status, 400);
+
+  const disk = await readFile(join(dir, 'testes.json'), 'utf8');
+  assert.match(disk, /X-Tenant-Id/);
+});

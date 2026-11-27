@@ -3,9 +3,10 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>QA Pulse</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
 <body>
 <div class="layout">
-  <aside class="sidebar"><div class="brand"><span class="brand-mark">◈</span><span>QA <strong>PULSE</strong><small>PERFORMANCE & CARGA</small></span></div><div class="nav-label">PAINEL</div><nav aria-label="Navegação principal"><button class="nav active" data-view="overview">◫ <span>Visão geral</span></button><button class="nav" data-view="systems">▤ <span>Sistemas</span></button><button class="nav" data-view="tests">▣ <span>Catálogo de testes</span></button><button class="nav" data-view="scripts">⌘ <span>Scripts k6</span></button><button class="nav" data-view="new">＋ <span>Novo teste</span></button><button class="nav" data-view="execution">◉ <span>Execução</span></button><button class="nav" data-view="compare">⇄ <span>Comparar</span></button><button class="nav" data-view="history">◷ <span>Histórico</span></button></nav><div class="sidebar-bottom"><span class="dot"></span> Ambiente local<small>Seus resultados ficam nesta máquina.</small></div></aside>
+  <aside class="sidebar"><div class="brand"><span class="brand-mark">◈</span><span>QA <strong>PULSE</strong><small>PERFORMANCE & CARGA</small></span></div><div class="nav-label">PAINEL</div><nav aria-label="Navegação principal"><button class="nav active" data-view="overview">◫ <span>Visão geral</span></button><button class="nav" data-view="systems">▤ <span>Sistemas</span></button><button class="nav" data-view="tests">▣ <span>Catálogo de testes</span></button><button class="nav" data-view="scripts">⌘ <span>Scripts k6</span></button><button class="nav" data-view="new">＋ <span>Novo teste</span></button><button class="nav" data-view="execution">◉ <span>Execução</span><span id="nav-running-dot" class="live-dot" hidden aria-label="Execução em andamento"></span></button><button class="nav" data-view="compare">⇄ <span>Comparar</span></button><button class="nav" data-view="history">◷ <span>Histórico</span></button></nav><div class="sidebar-bottom"><span class="dot"></span> Ambiente local<small>Seus resultados ficam nesta máquina.</small></div></aside>
   <div class="main"><header><div><span class="eyebrow">QA PULSE</span><span class="header-divider">/</span><span id="header-title">Visão geral</span></div><button id="theme" class="button subtle" aria-label="Alternar tema">◐ <span>Tema</span></button></header>
   <main>
+    <div id="app-toast" class="toast" role="status" aria-live="polite" hidden></div>
     <section id="view-overview" class="view"><div class="page-heading"><div><div class="eyebrow">SEU ESPAÇO DE PERFORMANCE</div><h1>Visão geral</h1><p>Configure testes de carga e acompanhe os resultados em um só lugar.</p></div><button class="button primary" data-go="new">＋ Novo teste</button></div>
       <div class="status-strip"><span class="status-icon">◈</span><div><strong>Motor de execução</strong><span id="k6-status">Verificando k6...</span></div><span id="k6-badge" class="badge">Verificando</span></div>
       <div class="section-head"><div><h2>Última execução</h2><p>Um resumo do teste mais recente nesta máquina.</p></div><button class="link-button" data-go="history">Ver histórico →</button></div><div id="latest" class="card empty">Nenhuma execução ainda. Crie seu primeiro teste para começar.</div>
@@ -32,6 +33,18 @@
     </section>
     <section id="view-execution" class="view" hidden><div class="page-heading"><div><div class="eyebrow">ACOMPANHAMENTO</div><h1>Execução</h1><p>Acompanhe a carga e o resultado dos limites.</p></div><button id="stop" class="button danger-button" hidden>■ Interromper teste</button></div><div id="execution-content" class="card empty">Nenhuma execução selecionada.</div></section>
     <section id="view-compare" class="view" hidden><div class="page-heading"><div><div class="eyebrow">ANÁLISE</div><h1>Comparar execuções</h1><p>Selecione uma referência e outra execução para comparar os resultados finais do k6.</p></div></div><div class="card form-card"><div class="grid"><label>Referência<select id="compare-base"><option value="">Selecione uma execução</option></select></label><label>Comparar com<select id="compare-current"><option value="">Selecione uma execução</option></select></label></div><p id="compare-help" class="detail-note" aria-live="polite"></p></div><div id="compare-result" aria-live="polite"></div></section>
-    <section id="view-history" class="view" hidden><div class="page-heading"><div><div class="eyebrow">RESULTADOS LOCAIS</div><h1>Histórico</h1><p>Consulte as execuções realizadas nesta máquina.</p></div></div><label class="history-filter">Filtrar por teste salvo<select id="history-test-filter"><option value="">Todos os testes</option></select></label><div id="history-trend" hidden></div><div id="history-list" class="stack"></div></section>
+    <section id="view-history" class="view" hidden><div class="page-heading"><div><div class="eyebrow">RESULTADOS LOCAIS</div><h1>Histórico</h1><p>Consulte as execuções realizadas nesta máquina.</p></div></div><div class="history-toolbar"><label>Buscar destino, sistema ou ambiente<input id="history-search" type="search" placeholder="Ex.: homologação, /api, Loja" autocomplete="off"></label><label>Status<select id="history-status-filter"><option value="">Todos os status</option><option value="concluído">Concluído</option><option value="limites excedidos">Limites excedidos</option><option value="falhou">Falhou</option><option value="interrompido">Interrompido</option></select></label><label>Teste salvo<select id="history-test-filter"><option value="">Todos os testes</option></select></label></div><div id="history-compare-bar" class="notice compare-bar" hidden></div><div id="history-trend" hidden></div><div id="history-list" class="stack"></div></section>
   </main></div>
-</div></body></html>
+</div>
+<dialog id="app-dialog" aria-labelledby="dialog-title">
+  <form id="dialog-form" method="dialog">
+    <h1 id="dialog-title">Confirmação</h1>
+    <p id="dialog-message"></p>
+    <label id="dialog-input-wrap" hidden><span id="dialog-input-label">Nome</span><input id="dialog-input" maxlength="80" autocomplete="off"></label>
+    <div class="actions">
+      <button id="dialog-cancel" type="button" class="button subtle">Cancelar</button>
+      <button id="dialog-confirm" type="submit" value="confirm" class="button primary">Confirmar</button>
+    </div>
+  </form>
+</dialog>
+</body></html>

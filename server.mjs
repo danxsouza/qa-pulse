@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -272,6 +272,22 @@ export async function selectFolder(platform = process.platform, runner = runFold
   }
   throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
 }
+function cleanKeyNames(items, pattern, errorMessage, { isReserved = () => false, caseInsensitive = true } = {}) {
+  if (items == null) return [];
+  if (!Array.isArray(items) || items.length > 20) throw new Error(errorMessage);
+  const seen = new Set(), result = [];
+  for (const item of items) {
+    if (typeof item !== 'string') throw new Error(errorMessage);
+    const name = item.trim();
+    if (!name) continue;
+    if (!pattern.test(name) || isReserved(name)) throw new Error(errorMessage);
+    const key = caseInsensitive ? name.toLowerCase() : name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(name);
+  }
+  return result;
+}
 function reply(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
 async function body(req, limit = 16384) {
   let text = ''; for await (const chunk of req) { text += chunk; if (text.length > limit) throw new Error('Dados muito grandes.'); }
@@ -294,6 +310,15 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       if (req.method === 'GET' && types[path]) { const [file, type] = types[path]; res.writeHead(200, { 'Content-Type': type, 'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(join(root, 'public', file))); }
       if (req.method === 'GET' && path === '/api/status') return reply(res, 200, { k6: k6Status(), active: publicRun(active) });
       if (req.method === 'GET' && path === '/api/history') return reply(res, 200, await history(outputDir));
+      if (req.method === 'POST' && path === '/api/history/delete') {
+        const { id } = await body(req);
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('Execução inválida.');
+        if (active && active.id === id) return reply(res, 409, { error: 'Não é possível excluir uma execução em andamento.' });
+        try { await unlink(join(outputDir, `${id}.json`)); }
+        catch (error) { if (error.code === 'ENOENT') return reply(res, 404, { error: 'Execução não encontrada no histórico.' }); throw error; }
+        await unlink(join(outputDir, `${id}.k6.html`)).catch(() => {});
+        return reply(res, 200, { ok: true });
+      }
       const reportMatch = path.match(/^\/api\/runs\/([a-f0-9-]{36})\/k6-report$/);
       if (req.method === 'GET' && reportMatch) {
         const reportId = reportMatch[1];
@@ -337,6 +362,11 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         let settings;
         if (input.kind === 'http') {
           const config = validate({ ...resolved, productionConfirmation: 'PRODUÇÃO' });
+          const queryParamNames = cleanKeyNames(source.queryParamNames, /^[A-Za-z0-9_.-]{1,100}$/, 'Nome de parâmetro de consulta inválido.', { caseInsensitive: false });
+          const forbiddenHeaders = new Set(['authorization', 'host', 'content-length', 'transfer-encoding', 'connection']);
+          const headerNames = cleanKeyNames(source.headerNames, /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/, 'Nome de cabeçalho inválido, reservado ou duplicado.', { isReserved: n => forbiddenHeaders.has(n.toLowerCase()) });
+          const usesBearer = Boolean(source.usesBearer);
+          const usesJsonBody = Boolean(source.usesJsonBody && ['POST', 'PUT', 'PATCH'].includes(config.method));
           settings = {
             ...target,
             method: config.method,
@@ -346,11 +376,18 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
             p95: config.p95,
             errorPct: config.errorPct,
             ...(config.expectedStatus ? { expectedStatus: config.expectedStatus } : {}),
-            ...(config.expectedBody ? { expectedBody: config.expectedBody } : {})
+            ...(config.expectedBody ? { expectedBody: config.expectedBody } : {}),
+            ...(queryParamNames.length ? { queryParamNames } : {}),
+            ...(headerNames.length ? { headerNames } : {}),
+            ...(usesBearer ? { usesBearer: true } : {}),
+            ...(usesJsonBody ? { usesJsonBody: true } : {})
           };
         } else {
           const script = await scripts.get(source.scriptId);
-          settings = { ...target, scriptId: script.id, scriptName: script.name, scriptHash: script.hash };
+          const variableNames = cleanKeyNames(source.variableNames, /^[A-Za-z_][A-Za-z0-9_]{0,79}$/, 'Nome de variável inválido, duplicado ou reservado.', {
+            isReserved: n => { const u = n.toUpperCase(); return u.startsWith('K6_') || u.startsWith('QA_PULSE_') || u === 'PULSE_BASE_URL'; }
+          });
+          settings = { ...target, scriptId: script.id, scriptName: script.name, scriptHash: script.hash, ...(variableNames.length ? { variableNames } : {}) };
         }
         return reply(res, 200, await tests.save({ id: input.id, name: input.name, kind: input.kind, settings }));
       }

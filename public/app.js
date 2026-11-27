@@ -23,6 +23,59 @@ const form = $('#form');
 form.elements.production.addEventListener('change', updateProduction);
 async function api(path, options) { const response = await fetch(path, options); const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.'); return result; }
 const post = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+const appDialog = $('#app-dialog');
+const dialogTitle = $('#dialog-title');
+const dialogMessage = $('#dialog-message');
+const dialogInputWrap = $('#dialog-input-wrap');
+const dialogInputLabel = $('#dialog-input-label');
+const dialogInput = $('#dialog-input');
+const dialogCancel = $('#dialog-cancel');
+const dialogConfirm = $('#dialog-confirm');
+let toastTimer = null;
+function notify(message, isError = false) {
+  const toast = $('#app-toast');
+  toast.textContent = message;
+  toast.classList.toggle('bad', Boolean(isError));
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
+}
+function openDialog({ title, message = '', inputLabel = '', initialValue = null, confirmText = 'Confirmar', danger = false }) {
+  return new Promise(resolve => {
+    const hasInput = initialValue !== null;
+    dialogTitle.textContent = title;
+    dialogMessage.textContent = message;
+    dialogMessage.hidden = !message;
+    dialogInputWrap.hidden = !hasInput;
+    dialogInput.required = hasInput;
+    dialogInput.disabled = !hasInput;
+    if (hasInput) {
+      dialogInputLabel.textContent = inputLabel;
+      dialogInput.value = initialValue;
+    } else {
+      dialogInput.value = '';
+    }
+    dialogConfirm.textContent = confirmText;
+    dialogConfirm.className = `button ${danger ? 'danger-button' : 'primary'}`;
+    const onCancelClick = () => appDialog.close('cancel');
+    const onClose = () => {
+      const rv = appDialog.returnValue;
+      appDialog.returnValue = '';
+      dialogCancel.removeEventListener('click', onCancelClick);
+      appDialog.removeEventListener('close', onClose);
+      if (rv !== 'confirm') return resolve(hasInput ? null : false);
+      resolve(hasInput ? dialogInput.value : true);
+    };
+    dialogCancel.addEventListener('click', onCancelClick);
+    appDialog.addEventListener('close', onClose);
+    appDialog.showModal();
+    if (hasInput) { dialogInput.focus(); dialogInput.select(); }
+    else if (danger) dialogCancel.focus();
+    else dialogConfirm.focus();
+  });
+}
+const confirmModal = opts => openDialog({ ...opts, initialValue: null });
+const promptModal = opts => openDialog({ ...opts, initialValue: opts.initialValue ?? '' });
 let pendingRequest = null;
 const previewBox = $('#request-preview');
 const loadPresets = {
@@ -59,16 +112,16 @@ function updateBodyAvailability() {
 }
 form.elements.method.addEventListener('change', updateBodyAvailability);
 updateBodyAvailability();
-function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage }) {
+function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage, initialName = '' }) {
   if (container.children.length >= 20) { $('#form-error').textContent = limitMessage; return; }
   const row = document.createElement('div');
   row.className = `header-row ${rowClass}`;
-  row.innerHTML = `<label>${nameLabel}<input class="${nameClass}" maxlength="100" ${patternAttr} required placeholder="${namePlaceholder}"></label><label>Valor<input class="${valueClass}" type="password" maxlength="${maxLen}" autocomplete="off" required></label><button type="button" class="button subtle">Remover</button>`;
+  row.innerHTML = `<label>${nameLabel}<input class="${nameClass}" maxlength="100" ${patternAttr} required placeholder="${namePlaceholder}" value="${esc(initialName)}"></label><label>Valor<input class="${valueClass}" type="password" maxlength="${maxLen}" autocomplete="off" required></label><button type="button" class="button subtle">Remover</button>`;
   row.querySelector('button').addEventListener('click', () => { row.remove(); invalidatePreview(); });
   container.append(row);
   invalidatePreview();
 }
-$('#add-query').addEventListener('click', () => addKeyValueRow($('#query-fields'), {
+const addQueryRow = (initialName = '') => addKeyValueRow($('#query-fields'), {
   rowClass: 'query-row',
   nameLabel: 'Nome do parâmetro',
   nameClass: 'query-name',
@@ -76,17 +129,21 @@ $('#add-query').addEventListener('click', () => addKeyValueRow($('#query-fields'
   patternAttr: 'pattern="[A-Za-z0-9_.-]{1,100}"',
   valueClass: 'query-value',
   maxLen: 2048,
-  limitMessage: 'O limite é de 20 parâmetros de consulta.'
-}));
-$('#add-header').addEventListener('click', () => addKeyValueRow($('#header-fields'), {
+  limitMessage: 'O limite é de 20 parâmetros de consulta.',
+  initialName
+});
+const addHeaderRow = (initialName = '') => addKeyValueRow($('#header-fields'), {
   rowClass: '',
   nameLabel: 'Nome do cabeçalho',
   nameClass: 'header-name',
   namePlaceholder: 'Ex.: Accept',
   valueClass: 'header-value',
   maxLen: 4096,
-  limitMessage: 'O limite é de 20 cabeçalhos.'
-}));
+  limitMessage: 'O limite é de 20 cabeçalhos.',
+  initialName
+});
+$('#add-query').addEventListener('click', () => addQueryRow());
+$('#add-header').addEventListener('click', () => addHeaderRow());
 form.addEventListener('submit', event => {
   event.preventDefault(); $('#form-error').textContent = '';
   const data = Object.fromEntries(new FormData(form));
@@ -116,7 +173,7 @@ $('#confirm-run').addEventListener('click', async () => {
   } catch (error) { $('#form-error').textContent = error.message; invalidatePreview(); $('#form-error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   finally { button.disabled = false; }
 });
-$('#stop').addEventListener('click', async () => { $('#stop').disabled = true; try { await api('/api/stop', post({})); } catch (error) { window.alert(error.message); } finally { $('#stop').disabled = false; } });
+$('#stop').addEventListener('click', async () => { $('#stop').disabled = true; try { await api('/api/stop', post({})); } catch (error) { notify(error.message, true); } finally { $('#stop').disabled = false; } });
 function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, danger = false, formatTick = t => `${t}s` }) {
   const left = 6, top = 10, width = 308, height = 88, bottomY = top + height;
   if (!points.length) {
@@ -182,6 +239,19 @@ function renderDiagnostics(run) {
   const checkChips = checkEntries.length ? `<div><div class="diag-title">Verificações (Checks)</div><div class="diag-chips">${checkEntries.map(([name, c]) => `<span class="diag-chip ${c.fails > 0 ? 'bad' : ''}"><strong>${esc(name)}</strong> ${Number(c.passes).toLocaleString('pt-BR')} ok · ${Number(c.fails).toLocaleString('pt-BR')} falha(s)</span>`).join('')}</div></div>` : '';
   return `<div class="diagnostics-box stack">${statusChips}${checkChips}</div>`;
 }
+function renderProgress(run) {
+  if (run.status !== 'executando') return '';
+  const startedMs = Date.parse(run.startedAt);
+  const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, Math.floor((Date.now() - startedMs) / 1000)) : 0;
+  if (run.config.mode === 'script') {
+    return `<div class="run-progress"><div class="progress-head"><span><strong>Executando script k6</strong></span><span class="hint">${elapsedSec}s decorridos · ${esc(run.metrics.vus)} VU(s)</span></div><progress class="progress-bar"></progress></div>`;
+  }
+  const ramp = Number(run.config.ramp) || 0, duration = Number(run.config.duration) || 0;
+  const totalSec = Math.max(1, ramp + duration);
+  const phase = elapsedSec < ramp ? 'Rampa de subida' : elapsedSec < totalSec ? 'Patamar de carga' : 'Finalizando resumo do k6...';
+  const clamped = Math.min(elapsedSec, totalSec);
+  return `<div class="run-progress"><div class="progress-head"><span><strong>${esc(phase)}</strong></span><span class="hint">${elapsedSec}s / ${totalSec}s</span></div><progress class="progress-bar" max="${totalSec}" value="${clamped}"></progress></div>`;
+}
 function summary(run, { actions = true } = {}) {
   const metrics = run.summary?.metrics || {};
   const duration = metrics.http_req_duration;
@@ -196,10 +266,10 @@ function summary(run, { actions = true } = {}) {
   const requests = finalRequests ?? run.metrics.requests;
   const rps = finalRps ?? run.metrics.rps;
   const badge = ['falhou', 'limites excedidos'].includes(run.status) ? 'bad' : '';
-  const reportActions = actions && run.k6Report
-    ? `<div class="run-report-actions"><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a></div>`
+  const reportActions = actions
+    ? `<div class="run-report-actions"><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Abrir relatório k6 ↗</a><a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report?download=1" download="k6-relatorio-${esc(run.id)}.html">Baixar HTML do k6</a>` : ''}</div>`
     : '';
-  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div><div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}${renderDiagnostics(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2>${run.config.mode === 'script' ? `Script: ${esc(run.config.scriptName)} · destino declarado: ${esc(run.config.url)}` : `${esc(run.config.method)} ${esc(run.config.url)}`}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ""}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badge}">${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong></div><div class="metric"><span>Vazão média</span><strong>${Number(rps).toFixed(1)} req/s</strong></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></div></div>${renderCharts(run)}${renderDiagnostics(run)}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 function renderExecution() { const run = running || selected; const area = $('#execution-content'); $('#stop').hidden = !running; area.className = run ? 'card run-card' : 'card empty'; area.innerHTML = run ? summary(run) : 'Nenhuma execução selecionada.'; }
 function renderTrend(runs) {
@@ -218,23 +288,71 @@ function renderTrend(runs) {
     updateComparisonOptions(); baseSelect.value = a.id; currentSelect.value = b.id; renderComparison(); navigate('compare');
   });
 }
+let comparePick = [];
+function renderCompareBar() {
+  const bar = $('#history-compare-bar');
+  comparePick = comparePick.filter(id => records.some(r => r.id === id));
+  if (!comparePick.length) { bar.hidden = true; bar.replaceChildren(); return; }
+  bar.hidden = false;
+  bar.innerHTML = `<span>${comparePick.length === 1 ? '1 execução selecionada. Selecione mais uma para comparar.' : '2 execuções selecionadas para comparação.'}</span><div class="test-actions">${comparePick.length === 2 ? '<button id="history-go-compare" class="button primary" type="button">⇄ Comparar selecionadas</button>' : ''}<button id="history-clear-compare" class="button subtle" type="button">Limpar seleção</button></div>`;
+  $('#history-clear-compare').addEventListener('click', () => { comparePick = []; renderHistory(); });
+  $('#history-go-compare')?.addEventListener('click', () => {
+    updateComparisonOptions(); baseSelect.value = comparePick[0]; currentSelect.value = comparePick[1]; renderComparison(); navigate('compare');
+  });
+}
 function renderHistory() {
   const list = $('#history-list');
   const filter = $('#history-test-filter'); const selectedFilter = filter.value;
   const linked = new Map(); for (const run of records) if (run.config?.testId && !linked.has(run.config.testId)) linked.set(run.config.testId, run.config.testName || 'Teste salvo');
   filter.innerHTML = '<option value="">Todos os testes</option>' + [...linked].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
   if (linked.has(selectedFilter)) filter.value = selectedFilter;
-  const visible = filter.value ? records.filter(r => r.config?.testId === filter.value) : records;
+  const statusFilter = $('#history-status-filter').value;
+  const query = $('#history-search').value.trim().toLowerCase();
+  const visible = records.filter(r => {
+    if (filter.value && r.config?.testId !== filter.value) return false;
+    if (statusFilter && r.status !== statusFilter) return false;
+    if (query) {
+      const c = r.config || {};
+      const text = [c.system, c.environment, c.url, c.method, c.testName, c.scriptName, r.status].join(' ').toLowerCase();
+      if (!text.includes(query)) return false;
+    }
+    return true;
+  });
+  renderCompareBar();
   renderTrend(visible);
-  if (!visible.length) { list.innerHTML = '<div class="card empty">Nenhuma execução salva ainda.</div>'; return; }
-  list.innerHTML = visible.map((run, index) => `<button class="card run-card history-button" data-index="${index}" aria-label="Abrir execução ${esc(run.config.environment)} de ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}">${summary(run, { actions: false })}</button>`).join('');
-  list.querySelectorAll('[data-index]').forEach(button => button.addEventListener('click', () => { selected = visible[Number(button.dataset.index)]; navigate('execution'); }));
+  if (!visible.length) { list.innerHTML = `<div class="card empty">${records.length ? 'Nenhuma execução corresponde aos filtros informados.' : 'Nenhuma execução salva ainda.'}</div>`; return; }
+  list.innerHTML = visible.map(run => {
+    const picked = comparePick.includes(run.id);
+    return `<article class="card run-card history-item">${summary(run, { actions: false })}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Ver detalhes</button><button type="button" class="button subtle" data-pick-compare="${esc(run.id)}" aria-pressed="${picked ? 'true' : 'false'}">${picked ? '✓ Selecionada' : '⇄ Comparar'}</button><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Relatório k6 ↗</a>` : ''}<button type="button" class="button subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></article>`;
+  }).join('');
+  list.querySelectorAll('[data-open-run]').forEach(button => button.addEventListener('click', () => { selected = visible.find(r => r.id === button.dataset.openRun) || null; navigate('execution'); }));
+  list.querySelectorAll('[data-pick-compare]').forEach(button => button.addEventListener('click', () => {
+    const id = button.dataset.pickCompare;
+    if (comparePick.includes(id)) comparePick = comparePick.filter(item => item !== id);
+    else comparePick = [...comparePick.slice(-1), id];
+    renderHistory();
+  }));
+  list.querySelectorAll('[data-delete-run]').forEach(button => button.addEventListener('click', async () => {
+    const id = button.dataset.deleteRun;
+    const ok = await confirmModal({ title: 'Excluir execução do histórico', message: 'Esta ação remove os dados e o relatório HTML desta execução nesta máquina.', confirmText: 'Excluir', danger: true });
+    if (!ok) return;
+    try {
+      await api('/api/history/delete', post({ id }));
+      comparePick = comparePick.filter(item => item !== id);
+      if (selected?.id === id) selected = null;
+      await refresh();
+      notify('Execução removida do histórico.');
+    } catch (error) { notify(error.message, true); }
+  }));
 }
 $('#history-test-filter').addEventListener('change', renderHistory);
+$('#history-status-filter').addEventListener('change', renderHistory);
+$('#history-search').addEventListener('input', renderHistory);
 async function refresh() {
   try {
     const [status, history] = await Promise.all([api('/api/status'), api('/api/history')]);
     const previous = running; running = status.active; records = history;
+    $('#nav-running-dot').hidden = !running;
     if (previous && !running) selected = records.find(run => run.id === previous.id) || previous;
     $('#k6-status').textContent = status.k6.available ? status.k6.version : 'Instale o k6 e reinicie o painel.';
     $('#k6-badge').textContent = status.k6.available ? 'Disponível' : 'Não encontrado'; $('#k6-badge').classList.toggle('bad', !status.k6.available);
@@ -245,6 +363,19 @@ async function refresh() {
   } catch (error) { $('#k6-status').textContent = `Não foi possível conectar ao servidor: ${error.message}`; $('#k6-badge').textContent = 'Indisponível'; $('#k6-badge').classList.add('bad'); }
 }
 refresh(); setInterval(refresh, 2000);
+setInterval(() => {
+  if (!running) return;
+  for (const container of ['#execution-content', '#latest']) {
+    const el = $(`${container} .run-progress`);
+    if (el) el.outerHTML = renderProgress(running);
+  }
+}, 1000);
+document.querySelector('main').addEventListener('click', event => {
+  const button = event.target.closest('[data-repeat-run]');
+  if (!button) return;
+  const run = (running && running.id === button.dataset.repeatRun ? running : null) || (selected && selected.id === button.dataset.repeatRun ? selected : null) || records.find(r => r.id === button.dataset.repeatRun);
+  if (run) repeatRun(run);
+});
 
 let systems = [], editing = null, preview = [];
 const systemSelect = $('#run-system'), environmentSelect = $('#run-environment');
@@ -300,13 +431,14 @@ function renderSystems() {
         created += 1;
       }
       await loadTests();
-      if (!created) window.alert('Todas as rotas deste sistema já possuem testes com esse nome no catálogo.');
+      if (!created) notify('Todas as rotas deste sistema já possuem testes com esse nome no catálogo.');
+      else notify(`${created} teste(s) gerado(s) no catálogo.`);
       navigate('tests');
-    } catch (error) { window.alert(error.message); }
+    } catch (error) { notify(error.message, true); }
     finally { b.disabled = false; }
   }));
   list.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openSystem(systems[Number(b.dataset.edit)])));
-  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => { const s = systems[Number(b.dataset.delete)]; if (!window.confirm(`Excluir o sistema "${s.name}" do QA Pulse? O histórico será preservado.`)) return; try { await api('/api/systems/delete', post({ id: s.id })); await loadSystems(); } catch (error) { window.alert(error.message); } }));
+  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => { const s = systems[Number(b.dataset.delete)]; const ok = await confirmModal({ title: 'Excluir sistema', message: `Excluir o sistema "${s.name}" do QA Pulse? O histórico será preservado.`, confirmText: 'Excluir', danger: true }); if (!ok) return; try { await api('/api/systems/delete', post({ id: s.id })); await loadSystems(); notify('Sistema excluído.'); } catch (error) { notify(error.message, true); } }));
 }
 function environmentRow(env = {}) {
   const row = document.createElement('div'); row.className = 'env-row'; row.dataset.id = env.id || '';
@@ -411,12 +543,13 @@ function updateScriptSystem() {
 }
 function updateScriptBase() { const env = systems.find(s => s.id === scriptSystem.value)?.environments.find(e => e.id === scriptEnv.value); $('#script-base').textContent = env ? `URL declarada: ${env.url}${env.production ? ' · Produção' : ''}` : ''; updateScriptProduction(); }
 scriptSystem.addEventListener('change', updateScriptSystem); scriptEnv.addEventListener('change', updateScriptBase); scriptForm.elements.production.addEventListener('change', updateScriptProduction);
-$('#add-script-var').addEventListener('click', () => {
+function addScriptVarRow(initialName = '') {
   if ($('#script-vars').children.length >= 20) { $('#script-error').textContent = 'O limite é de 20 variáveis.'; return; }
   const row = document.createElement('div'); row.className = 'header-row';
-  row.innerHTML = '<label>Nome da variável<input class="var-name" required maxlength="80" placeholder="Ex.: API_TOKEN"></label><label>Valor<input class="var-value" type="password" autocomplete="off" maxlength="4096"></label><button class="button subtle" type="button">Remover</button>';
+  row.innerHTML = `<label>Nome da variável<input class="var-name" required maxlength="80" placeholder="Ex.: API_TOKEN" value="${esc(initialName)}"></label><label>Valor<input class="var-value" type="password" autocomplete="off" maxlength="4096"></label><button class="button subtle" type="button">Remover</button>`;
   row.querySelector('button').addEventListener('click', () => { row.remove(); resetScriptPreview(); }); $('#script-vars').append(row); resetScriptPreview();
-});
+}
+$('#add-script-var').addEventListener('click', () => addScriptVarRow());
 scriptForm.addEventListener('submit', event => {
   event.preventDefault(); $('#script-error').textContent = '';
   if (!currentScript || currentScript.id !== $('#script-select').value) { $('#script-error').textContent = 'Selecione e revise um script.'; return; }
@@ -499,18 +632,39 @@ function updateTestContext(kind) {
 function testSettings(formElement, kind) {
   const values = Object.fromEntries(new FormData(formElement));
   const target = values.systemId ? { systemId: values.systemId, environmentId: values.environmentId, ...(kind === 'http' ? { path: values.path || '' } : {}) } : { url: values.url, environment: values.environment, production: formElement.elements.production.checked };
-  if (kind === 'script') return { ...target, scriptId: values.scriptId };
-  return { ...target, method: values.method, vus: values.vus, duration: values.duration, ramp: values.ramp, p95: values.p95, errorPct: values.errorPct, ...(values.expectedStatus ? { expectedStatus: values.expectedStatus } : {}), ...(values.expectedBody?.trim() ? { expectedBody: values.expectedBody } : {}) };
+  if (kind === 'script') {
+    const variableNames = [...document.querySelectorAll('#script-vars .var-name')].map(i => i.value.trim()).filter(Boolean);
+    return { ...target, scriptId: values.scriptId, ...(variableNames.length ? { variableNames } : {}) };
+  }
+  const queryParamNames = [...document.querySelectorAll('#query-fields .query-name')].map(i => i.value.trim()).filter(Boolean);
+  const headerNames = [...document.querySelectorAll('#header-fields .header-name')].map(i => i.value.trim()).filter(Boolean);
+  return {
+    ...target,
+    method: values.method,
+    vus: values.vus,
+    duration: values.duration,
+    ramp: values.ramp,
+    p95: values.p95,
+    errorPct: values.errorPct,
+    ...(values.expectedStatus ? { expectedStatus: values.expectedStatus } : {}),
+    ...(values.expectedBody?.trim() ? { expectedBody: values.expectedBody } : {}),
+    ...(queryParamNames.length ? { queryParamNames } : {}),
+    ...(headerNames.length ? { headerNames } : {}),
+    ...(form.elements.token.value ? { usesBearer: true } : {}),
+    ...(form.elements.jsonBody.value.trim() ? { usesJsonBody: true } : {})
+  };
 }
 async function saveTest(kind) {
   const item = kind === 'http' ? loadedHttpTest : loadedScriptTest;
   const formElement = kind === 'http' ? form : scriptForm;
-  const name = window.prompt('Nome do teste:', item?.name || ''); if (name === null) return;
+  const name = await promptModal({ title: item ? 'Atualizar teste no catálogo' : 'Salvar teste no catálogo', message: 'Apenas a configuração e os nomes das chaves são salvos. Valores sensíveis não são gravados.', inputLabel: 'Nome do teste', initialValue: item?.name || '', confirmText: 'Salvar' });
+  if (name === null) return;
   const error = kind === 'http' ? $('#form-error') : $('#script-error'); error.textContent = '';
   try {
     const saved = await api('/api/tests/save', post({ id: item?.id, name, kind, settings: testSettings(formElement, kind) }));
     if (kind === 'http') loadedHttpTest = saved; else loadedScriptTest = saved;
     updateTestContext(kind); error.textContent = ''; contextMessage(kind, 'Teste salvo no catálogo.');
+    notify('Teste salvo no catálogo.');
   } catch (err) { error.textContent = err.message; }
 }
 function contextMessage(kind, message) { const context = kind === 'http' ? $('#http-test-context') : $('#script-test-context'); context.hidden = false; context.textContent = `${message} ${context.textContent}`; }
@@ -521,6 +675,15 @@ $('#save-script-test').addEventListener('click', () => saveTest('script'));
 async function loadTests() {
   try { savedTests = await api('/api/tests'); renderTests(); } catch (error) { $('#test-list').innerHTML = `<div class="error" role="alert">${esc(error.message)}</div>`; }
 }
+function rememberedSummary(settings = {}) {
+  const parts = [];
+  if (settings.queryParamNames?.length) parts.push(`Query: ${settings.queryParamNames.join(', ')}`);
+  if (settings.headerNames?.length) parts.push(`Cabeçalhos: ${settings.headerNames.join(', ')}`);
+  if (settings.usesBearer) parts.push('Bearer');
+  if (settings.usesJsonBody) parts.push('Corpo JSON');
+  if (settings.variableNames?.length) parts.push(`Variáveis: ${settings.variableNames.join(', ')}`);
+  return parts.length ? `Chaves lembradas: ${parts.join(' · ')}` : '';
+}
 function renderTests() {
   const list = $('#test-list');
   list.innerHTML = savedTests.length ? savedTests.map((item, index) => {
@@ -528,7 +691,8 @@ function renderTests() {
     const meta = stabilityMeta[st.classification];
     const delta = st.p95DeltaPct != null ? ` · Δp95 ${st.p95DeltaPct > 0 ? '+' : ''}${st.p95DeltaPct.toFixed(1)}%` : '';
     const stats = st.total ? `${st.total} execução(ões) · ${st.passed} ok · ${st.exceeded} limite(s) excedido(s)${delta}` : 'Nenhuma execução vinculada ainda';
-    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${item.kind === 'script' ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.method)} · ${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p><p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button class="button subtle" data-test-edit="${index}">Editar</button><button class="button subtle" data-test-copy="${index}">Duplicar</button><button class="button subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
+    const keysInfo = rememberedSummary(item.settings);
+    return `<article class="card run-card"><div class="system-head"><div><div class="diag-chips"><h2>${esc(item.name)}</h2><span class="badge ${meta.cls}">${esc(meta.label)}</span></div><p class="run-meta">${item.kind === 'script' ? `Script k6 · ${esc(item.settings.scriptName)}` : `${esc(item.settings.method)} · ${esc(item.settings.vus)} VUs · ${esc(item.settings.duration)} s`}</p><p class="run-meta">${item.settings.systemId ? `Sistema e ambiente cadastrados${item.settings.path ? ` · ${esc(item.settings.path)}` : ''}` : `${esc(item.settings.environment)} · ${esc(item.settings.url)}`}</p>${keysInfo ? `<p class="run-meta">${esc(keysInfo)}</p>` : ''}<p class="run-meta">${esc(stats)}</p></div><div class="test-actions"><button class="button primary" data-prepare="${index}">Preparar</button>${st.total ? `<button class="button subtle" data-test-trend="${index}">Ver tendência</button>` : ''}<button class="button subtle" data-test-edit="${index}">Editar</button><button class="button subtle" data-test-copy="${index}">Duplicar</button><button class="button subtle" data-test-delete="${index}">Excluir</button></div></div></article>`;
   }).join('') : '<div class="card empty">Nenhum teste salvo. Configure um teste HTTP ou script e selecione Salvar no catálogo.</div>';
   for (const selector of ['prepare', 'testEdit']) list.querySelectorAll(`[data-${selector === 'prepare' ? 'prepare' : 'test-edit'}]`).forEach(button => button.addEventListener('click', () => prepareTest(savedTests[Number(button.dataset[selector])])));
   list.querySelectorAll('[data-test-trend]').forEach(button => button.addEventListener('click', () => {
@@ -538,18 +702,32 @@ function renderTests() {
     navigate('history');
   }));
   list.querySelectorAll('[data-test-copy]').forEach(button => button.addEventListener('click', async () => {
-    const item = savedTests[Number(button.dataset.testCopy)], name = window.prompt('Nome da cópia:', `${item.name} (cópia)`); if (name === null) return;
-    try { await api('/api/tests/save', post({ name, kind: item.kind, settings: item.settings })); await loadTests(); } catch (error) { window.alert(error.message); }
+    const item = savedTests[Number(button.dataset.testCopy)];
+    const name = await promptModal({ title: 'Duplicar teste salvo', inputLabel: 'Nome da cópia', initialValue: `${item.name} (cópia)`, confirmText: 'Duplicar' });
+    if (name === null) return;
+    try { await api('/api/tests/save', post({ name, kind: item.kind, settings: item.settings })); await loadTests(); notify('Cópia criada no catálogo.'); } catch (error) { notify(error.message, true); }
   }));
   list.querySelectorAll('[data-test-delete]').forEach(button => button.addEventListener('click', async () => {
-    const item = savedTests[Number(button.dataset.testDelete)]; if (!window.confirm(`Excluir o teste "${item.name}" do catálogo? O histórico será preservado.`)) return;
-    try { await api('/api/tests/delete', post({ id: item.id })); if (loadedHttpTest?.id === item.id) { loadedHttpTest = null; updateTestContext('http'); } if (loadedScriptTest?.id === item.id) { loadedScriptTest = null; updateTestContext('script'); } await loadTests(); } catch (error) { window.alert(error.message); }
+    const item = savedTests[Number(button.dataset.testDelete)];
+    const ok = await confirmModal({ title: 'Excluir teste salvo', message: `Excluir o teste "${item.name}" do catálogo? O histórico será preservado.`, confirmText: 'Excluir', danger: true });
+    if (!ok) return;
+    try { await api('/api/tests/delete', post({ id: item.id })); if (loadedHttpTest?.id === item.id) { loadedHttpTest = null; updateTestContext('http'); } if (loadedScriptTest?.id === item.id) { loadedScriptTest = null; updateTestContext('script'); } await loadTests(); notify('Teste removido do catálogo.'); } catch (error) { notify(error.message, true); }
   }));
+}
+function applyRememberedHttpKeys(config) {
+  for (const name of config.queryParamNames || []) addQueryRow(name);
+  for (const name of config.headerNames || []) addHeaderRow(name);
+  const reminders = [];
+  if (config.usesBearer) reminders.push('token Bearer');
+  if (config.queryParamNames?.length) reminders.push('valores dos parâmetros de consulta');
+  if (config.headerNames?.length) reminders.push('valores dos cabeçalhos');
+  if (config.usesJsonBody) reminders.push('corpo JSON');
+  if (reminders.length) contextMessage('http', `Preencha novamente: ${reminders.join(', ')}.`);
 }
 async function prepareTest(item) {
   await loadSystems();
   const config = item.settings;
-  if (config.systemId && !systems.find(s => s.id === config.systemId)?.environments.some(e => e.id === config.environmentId)) { window.alert('O sistema ou ambiente salvo não está disponível. Atualize o cadastro antes de preparar o teste.'); return; }
+  if (config.systemId && !systems.find(s => s.id === config.systemId)?.environments.some(e => e.id === config.environmentId)) { notify('O sistema ou ambiente salvo não está disponível. Atualize o cadastro antes de preparar o teste.', true); return; }
   if (item.kind === 'http') {
     form.reset(); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
     systemSelect.value = config.systemId || ''; updateRunEnvironment();
@@ -558,17 +736,68 @@ async function prepareTest(item) {
     for (const key of ['method','vus','duration','ramp','p95','errorPct']) form.elements[key].value = config[key];
     form.elements.expectedStatus.value = config.expectedStatus ?? '';
     form.elements.expectedBody.value = config.expectedBody ?? '';
-    updateBodyAvailability(); syncPresetButtons(); loadedHttpTest = item; updateTestContext('http'); navigate('new');
+    updateBodyAvailability(); syncPresetButtons(); loadedHttpTest = item; updateTestContext('http');
+    applyRememberedHttpKeys(config);
+    navigate('new');
   } else {
     await loadScripts();
-    if (!scriptFiles.some(script => script.id === config.scriptId)) { window.alert('O script salvo não está disponível. Importe-o novamente e atualize o teste.'); return; }
+    if (!scriptFiles.some(script => script.id === config.scriptId)) { notify('O script salvo não está disponível. Importe-o novamente e atualize o teste.', true); return; }
     scriptForm.reset(); $('#script-vars').replaceChildren(); resetScriptPreview();
     scriptSystem.value = config.systemId || ''; updateScriptSystem();
     if (config.systemId) { scriptEnv.value = config.environmentId; updateScriptBase(); }
     else { scriptForm.elements.url.value = config.url; scriptForm.elements.environment.value = config.environment; scriptForm.elements.production.checked = config.production; updateScriptProduction(); }
     $('#script-select').value = config.scriptId; await showScript();
+    for (const name of config.variableNames || []) addScriptVarRow(name);
     loadedScriptTest = item; updateTestContext('script');
+    if (config.variableNames?.length) contextMessage('script', 'Informe os valores das variáveis preenchidas antes de revisar.');
     if (currentScript?.hash !== config.scriptHash) contextMessage('script', 'O script mudou desde que o teste foi salvo. Revise o conteúdo e salve novamente se desejar atualizar a referência.');
     navigate('scripts');
   }
+}
+async function repeatRun(run) {
+  await loadSystems();
+  const c = run.config || {};
+  if (!savedTests.length && c.testId) { try { savedTests = await api('/api/tests'); } catch {} }
+  const linked = c.testId ? savedTests.find(t => t.id === c.testId) || null : null;
+  if (c.mode === 'script') {
+    await loadScripts();
+    const matchScript = scriptFiles.find(s => s.hash === c.scriptHash) || (linked ? scriptFiles.find(s => s.id === linked.settings.scriptId) : null) || scriptFiles.find(s => s.name === c.scriptName);
+    if (!matchScript) { notify('O script desta execução não está mais disponível no catálogo de scripts.', true); return; }
+    scriptForm.reset(); $('#script-vars').replaceChildren(); resetScriptPreview();
+    const hasEnv = c.systemId && systems.find(s => s.id === c.systemId)?.environments.some(e => e.id === c.environmentId);
+    scriptSystem.value = hasEnv ? c.systemId : ''; updateScriptSystem();
+    if (hasEnv) { scriptEnv.value = c.environmentId; updateScriptBase(); }
+    else { scriptForm.elements.url.value = c.url || ''; scriptForm.elements.environment.value = c.environment || ''; scriptForm.elements.production.checked = Boolean(c.production); updateScriptProduction(); }
+    $('#script-select').value = matchScript.id; await showScript();
+    for (const name of linked?.settings?.variableNames || []) addScriptVarRow(name);
+    loadedScriptTest = linked; updateTestContext('script');
+    navigate('scripts');
+    notify('Script carregado para ajuste e nova execução.');
+    return;
+  }
+  form.reset(); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+  const matchedEnv = c.systemId ? systems.find(s => s.id === c.systemId)?.environments.find(e => e.id === c.environmentId) : null;
+  systemSelect.value = matchedEnv ? c.systemId : ''; updateRunEnvironment();
+  if (matchedEnv) {
+    environmentSelect.value = c.environmentId; updateBase();
+    let relPath = linked?.settings?.path || '';
+    if (!relPath && c.url) {
+      try {
+        const base = new URL(matchedEnv.url); base.pathname = `${base.pathname.replace(/\/+$/, '')}/`;
+        const full = new URL(c.url);
+        if (full.origin === base.origin && full.pathname.startsWith(base.pathname)) relPath = full.pathname.slice(base.pathname.length);
+      } catch {}
+    }
+    form.elements.path.value = relPath; updateRunEnvironment();
+  } else {
+    form.elements.url.value = c.url || ''; form.elements.environment.value = c.environment || ''; form.elements.production.checked = Boolean(c.production); updateProduction();
+  }
+  for (const key of ['method','vus','duration','ramp','p95','errorPct']) if (c[key] != null) form.elements[key].value = c[key];
+  form.elements.expectedStatus.value = c.expectedStatus ?? '';
+  form.elements.expectedBody.value = c.expectedBody ?? '';
+  updateBodyAvailability(); syncPresetButtons();
+  loadedHttpTest = linked; updateTestContext('http');
+  if (linked?.settings) applyRememberedHttpKeys(linked.settings);
+  navigate('new');
+  notify('Configuração carregada para ajuste e nova execução.');
 }

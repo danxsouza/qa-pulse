@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validate, validateRequest, scriptFor, createServer, selectFolder, recordPoint, buildSeries } from '../server.mjs';
@@ -168,4 +168,27 @@ test('valida queryParams, verificações opcionais e diagnostica status e checks
   recordPoint(run, { type: 'Point', metric: 'checks', data: { value: 0, tags: { check: 'status HTTP esperado' } } });
   assert.deepEqual(run.statusCounts, { '200': 1, '429': 1, erro_rede: 1 });
   assert.deepEqual(run.checks, { 'status HTTP esperado': { passes: 1, fails: 1 } });
+});
+test('exclui execução do histórico e seu relatório k6 e retorna 404 quando ausente', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qa-pulse-del-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const id = '11111111-2222-3333-4444-555555555555';
+  await writeFile(join(dir, `${id}.json`), JSON.stringify({ id, startedAt: '2026-11-27T15:00:00Z', status: 'concluído', config: {} }));
+  await writeFile(join(dir, `${id}.k6.html`), '<html></html>');
+
+  const server = createServer({ outputDir: dir });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Origin: url, 'Content-Type': 'application/json' };
+
+  const delRes = await fetch(`${url}/api/history/delete`, { method: 'POST', headers, body: JSON.stringify({ id }) });
+  assert.equal(delRes.status, 200);
+  await assert.rejects(readFile(join(dir, `${id}.json`)), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(dir, `${id}.k6.html`)), { code: 'ENOENT' });
+
+  const missing = await fetch(`${url}/api/history/delete`, { method: 'POST', headers, body: JSON.stringify({ id }) });
+  assert.equal(missing.status, 404);
+  const badId = await fetch(`${url}/api/history/delete`, { method: 'POST', headers, body: JSON.stringify({ id: '../bad' }) });
+  assert.equal(badId.status, 400);
 });
