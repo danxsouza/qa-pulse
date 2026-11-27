@@ -394,10 +394,181 @@ function formatCompactMs(val) {
   return val.toFixed(0);
 }
 
-function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, thresholdLabel = null, primaryLegend = '', secondaryLegend = '', sharedScale = false, danger = false, formatTick = t => `${t}s` }) {
+const HELP_CATALOG = {
+  ov_runs: {
+    title: 'Execuções locais',
+    what: 'Total de testes de carga salvos nesta máquina.',
+    how: 'Indica seu histórico acumulado. Cada execução gera métricas e diagnóstico próprio.'
+  },
+  ov_pass: {
+    title: 'Aprovação nos limites',
+    what: 'Percentual de testes concluídos que respeitaram todos os limites configurados (latência e erro).',
+    how: 'Quanto mais perto de 100%, melhor a saúde do sistema testado.',
+    tip: 'Se cair abaixo de 100%, veja no Histórico qual execução estourou o limite de p95 ou taxa de erros.'
+  },
+  ov_p95: {
+    title: 'Latência p95 recente',
+    what: 'Média do tempo de resposta (p95) das últimas execuções finalizadas.',
+    how: 'Valores menores indicam sistema mais rápido. O p95 mostra quanto 95% das requisições levaram no máximo.'
+  },
+  ov_assets: {
+    title: 'Ativos configurados',
+    what: 'Soma de testes salvos no catálogo, sistemas cadastrados e scripts k6 importados.',
+    how: 'Facilita repetir testes padronizados sem preencher URLs e metas do zero.'
+  },
+  req_count: {
+    title: 'Requisições e Iterações',
+    what: 'Total de chamadas HTTP feitas ao destino durante o teste. Cada iteração é uma volta completa do script de cada usuário virtual.',
+    how: 'Em testes HTTP simples, 1 iteração = 1 requisição. Em scripts k6 com várias chamadas, 1 iteração gera várias requisições.'
+  },
+  rps: {
+    title: 'Vazão HTTP (req/s)',
+    what: 'Quantidade média de requisições por segundo que o sistema respondeu durante o teste.',
+    how: 'Quanto maior, mais carga o destino suportou entregar por segundo.',
+    tip: 'Se você dobrou os usuários virtuais (VUs) e a vazão parou de subir, o servidor atingiu o limite de capacidade.'
+  },
+  p95: {
+    title: 'Latência p95',
+    what: 'Tempo máximo que 95% das requisições levaram para responder (apenas os 5% piores demoraram mais que isso).',
+    how: 'Quanto menor, melhor. É melhor que a média pura porque ignora raros picos isolados sem esconder lentidão real.',
+    tip: 'Compare com a Mediana: se p95 for muito maior que a mediana, alguns usuários sofrem lentidão intermitente.'
+  },
+  errors: {
+    title: 'Erros HTTP',
+    what: 'Porcentagem de requisições que falharam (erro de rede, timeout ou status HTTP >= 400).',
+    how: 'O ideal é 0,0%. Qualquer aumento indica instabilidade, limite de taxa (429) ou queda do servidor.',
+    tip: 'Confira os chips de "Respostas por status HTTP" logo abaixo para saber o código exato da falha.'
+  },
+  data_rx: {
+    title: 'Dados recebidos',
+    what: 'Volume total de dados que o k6 baixou nas respostas do servidor e a velocidade média (KB/s).',
+    how: 'Serve para medir o tamanho das respostas (payloads JSON, HTML, arquivos).'
+  },
+  data_tx: {
+    title: 'Dados enviados',
+    what: 'Volume total de dados enviados pelo teste ao servidor (requisições, cabeçalhos e corpo JSON).',
+    how: 'Útil em testes de POST/PUT para acompanhar a largura de banda consumida no upload.'
+  },
+  chart_latency: {
+    title: 'Gráfico de Latência HTTP',
+    what: 'Evolução segundo a segundo do tempo de resposta: linha sólida = p95 (95% mais rápidas), linha tracejada = Média.',
+    how: '↓ Quanto mais baixa e reta a linha, melhor. A linha tracejada vermelha marca o limite configurado.',
+    tip: 'Se a linha subir progressivamente ao longo do teste, o servidor está acumulando fila sob carga.'
+  },
+  chart_rps_vus: {
+    title: 'Vazão (req/s) e VUs ativos',
+    what: 'Cruza quantos usuários virtuais simultâneos estavam rodando (linha tracejada) com quantas requisições por segundo foram entregues (linha sólida).',
+    how: '↑ Em um sistema saudável, quando os VUs sobem na rampa, a vazão (req/s) acompanha subindo junto.'
+  },
+  chart_errors: {
+    title: 'Gráfico de Erros HTTP',
+    what: 'Percentual de requisições com erro em cada segundo da execução.',
+    how: '↓ O ideal é a linha ficar colada no 0% abaixo da linha pontilhada de limite.',
+    tip: 'Picos apenas no final do teste geralmente significam esgotamento de memória, conexões ou rate limit.'
+  },
+  chart_transfer: {
+    title: 'Taxa de Transferência de Rede',
+    what: 'Quantidade de dados baixados (Recebido) e enviados (Enviado) por segundo durante o teste.',
+    how: 'Ajuda a identificar se respostas muito pesadas estão saturando a banda de rede.'
+  },
+  chart_iteration: {
+    title: 'Duração da Iteração',
+    what: 'Tempo total para um usuário virtual completar um ciclo inteiro do teste (chamada HTTP + espera/processamento do script).',
+    how: '↓ Quanto menor, mais rápido cada usuário conclui a jornada.',
+    tip: 'Em testes HTTP simples, acompanha de perto a Latência HTTP.'
+  },
+  chart_percentiles: {
+    title: 'Distribuição por Percentis',
+    what: 'Compara em barras a resposta mais rápida (Mín), a típica (Mediana), a Média, p90, p95 e a pior de todas (Máx).',
+    how: '↓ Barras baixas e parecidas entre Med e p95 indicam estabilidade. Uma barra Máx muito alta mostra um pico isolado.'
+  },
+  chart_iter_rate: {
+    title: 'Taxa de Iterações',
+    what: 'Quantidade de ciclos completos concluídos por segundo por todos os VUs juntos.',
+    how: '↑ Quanto maior, maior o ritmo de execução do teste.'
+  },
+  waterfall: {
+    title: 'Decomposição do Tempo HTTP (Waterfall)',
+    what: 'Divide o tempo médio de uma requisição nas 6 etapas reais do protocolo HTTP.',
+    how: 'Mostra visualmente qual etapa está consumindo mais tempo: rede/TLS, processamento do servidor (TTFB) ou download.',
+    tip: 'Se "Espera / TTFB" dominar a barra, otimize backend/banco. Se "Handshake TLS" ou "Conexão" dominar, avalie rede/keep-alive.'
+  },
+  http_req_blocked: {
+    title: 'Bloqueio de Conexão (blocked)',
+    what: 'Tempo que a requisição esperou na fila local antes de conseguir abrir uma conexão TCP/DNS.',
+    how: '↓ Ideal próximo de 0 ms. Picos no primeiro segundo são normais ao abrir o pool de conexões.'
+  },
+  http_req_connecting: {
+    title: 'Conexão TCP (connecting)',
+    what: 'Tempo gasto no aperto de mão de rede (TCP handshake) até o servidor aceitar a conexão.',
+    how: '↓ Ideal próximo de 0 ms após as conexões serem reutilizadas (keep-alive). Valores altos indicam latência de rede ou distância geográfica.'
+  },
+  http_req_tls_handshaking: {
+    title: 'Handshake TLS/SSL (tls)',
+    what: 'Tempo da negociação de criptografia HTTPS/certificado com o servidor.',
+    how: '↓ Só ocorre na abertura de novas conexões HTTPS; deve cair para 0 ms quando a conexão é reutilizada.'
+  },
+  http_req_sending: {
+    title: 'Envio da Requisição (sending)',
+    what: 'Tempo gasto enviando cabeçalhos e corpo (JSON) daqui até o servidor.',
+    how: '↓ Costuma ficar abaixo de 1 ms. Só sobe se você enviar payloads muito grandes ou houver gargalo de upload.'
+  },
+  http_req_waiting: {
+    title: 'Espera / TTFB (waiting)',
+    what: 'Time To First Byte: tempo que o servidor demorou processando (código, APIs, banco de dados) até devolver o 1º byte.',
+    how: '↓ É o indicador mais direto da velocidade do backend/servidor.',
+    tip: 'Se este tempo estiver alto, o problema está no servidor ou banco de dados, não na rede.'
+  },
+  http_req_receiving: {
+    title: 'Recebimento da Resposta (receiving)',
+    what: 'Tempo baixando os dados da resposta depois que o primeiro byte chegou.',
+    how: '↓ Valores baixos indicam respostas leves. Se estiver alto, a resposta pode estar grande demais ou sem compressão (gzip).'
+  },
+  col_min: { title: 'Mínimo (Mín)', what: 'Menor tempo registrado entre todas as requisições.', how: 'Representa o melhor cenário possível durante o teste.' },
+  col_med: { title: 'Mediana (Med)', what: 'O valor exatamente do meio: 50% foram mais rápidas e 50% mais lentas.', how: 'É a melhor referência do que o usuário comum experimenta.' },
+  col_avg: { title: 'Média', what: 'Soma de todos os tempos dividida pelo número de requisições.', how: 'Pode ser puxada para cima por poucos casos muito lentos.' },
+  col_p90: { title: 'Percentil 90 (p90)', what: '90% das requisições responderam neste tempo ou menos.', how: 'Mostra o limite de experiência da grande maioria dos usuários.' },
+  col_p95: { title: 'Percentil 95 (p95)', what: '95% das requisições responderam neste tempo ou menos.', how: 'Métrica padrão de mercado para validar metas (SLAs) de performance.' },
+  col_max: { title: 'Máximo (Máx)', what: 'O maior tempo registrado em todo o teste (pior requisição isolada).', how: 'Útil para detectar travamentos pontuais ou cold start.' },
+  http_req_duration: { title: 'Duração total (http_req_duration)', what: 'Soma de envio + espera no servidor (TTFB) + recebimento da resposta.', how: 'É o tempo total percebido pela aplicação para completar a chamada HTTP.' },
+  'http_req_duration{expected_response:true}': { title: 'Duração de respostas esperadas', what: 'Igual à duração total, mas considerando apenas respostas válidas (status 2xx/esperados).', how: 'Evita que erros rápidos (ex.: 404 ou 500 instantâneos) mascarem a latência real.' },
+  iteration_duration: { title: 'Duração da iteração', what: 'Tempo total do ciclo completo executado pelo usuário virtual no script.', how: 'Inclui requisição HTTP, preparação e eventuais pausas configuradas.' },
+  http_reqs: { title: 'Requisições HTTP', what: 'Contagem total e taxa por segundo de chamadas HTTP realizadas.', how: 'Indica o volume entregue pelo servidor.' },
+  iterations: { title: 'Iterações concluídas', what: 'Quantas vezes a função principal do teste foi executada do início ao fim.', how: 'Mede ciclos de jornada completos.' },
+  data_received: { title: 'Dados recebidos', what: 'Total de bytes baixados das respostas HTTP e taxa média.', how: 'Ajuda a estimar consumo de banda de saída do servidor.' },
+  data_sent: { title: 'Dados enviados', what: 'Total de bytes enviados nas requisições e taxa média.', how: 'Ajuda a estimar tráfego de entrada enviado ao servidor.' },
+  http_req_failed: { title: 'Taxa de falha HTTP', what: 'Proporção de requisições que falharam ou retornaram erro.', how: 'Ideal manter em 0%.' },
+  vus: { title: 'Usuários virtuais (VUs)', what: 'Quantidade de usuários simultâneos simulados no momento final e faixa min/máx.', how: 'Cada VU executa requisições em loop durante o teste.' },
+  vus_max: { title: 'VUs máximos alocados', what: 'Total máximo de usuários virtuais reservados pelo k6 para o cenário.', how: 'Reflete o pico de concorrência configurado na carga.' },
+  checks: { title: 'Verificações (Checks)', what: 'Asserções funcionais configuradas (status HTTP esperado ou trecho no corpo).', how: 'Mostra quantas respostas passaram na validação de conteúdo.' }
+};
+
+function helpTip(key, { align = '' } = {}) {
+  const item = HELP_CATALOG[key];
+  if (!item) return '';
+  return `<span class="help-wrap${align ? ` ${align}` : ''}"><button type="button" class="help-btn" aria-label="Entenda: ${esc(item.title)}">ⓘ</button><span class="help-popover" role="tooltip"><strong class="help-title">${esc(item.title)}</strong><span class="help-row"><b>O que é:</b> ${esc(item.what)}</span><span class="help-row"><b>Como ler:</b> ${esc(item.how)}</span>${item.tip ? `<span class="help-row"><b>Na prática:</b> ${esc(item.tip)}</span>` : ''}</span></span>`;
+}
+
+function hydrateOverviewHelp() {
+  const map = {
+    'kpi-total-runs': 'ov_runs',
+    'kpi-pass-rate': 'ov_pass',
+    'kpi-avg-p95': 'ov_p95',
+    'kpi-assets': 'ov_assets'
+  };
+  for (const [id, key] of Object.entries(map)) {
+    const labelEl = $(`#${id}`)?.previousElementSibling;
+    if (labelEl && !labelEl.querySelector('.help-wrap')) {
+      labelEl.insertAdjacentHTML('beforeend', helpTip(key, { align: id === 'kpi-assets' ? 'align-right' : '' }));
+    }
+  }
+}
+
+function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], threshold = null, thresholdLabel = null, primaryLegend = '', secondaryLegend = '', sharedScale = false, danger = false, helpKey = '', helpAlign = '', direction = '', formatTick = t => `${t}s` }) {
   const left = 6, top = 10, width = 308, height = 88, bottomY = top + height;
+  const headHtml = `<figcaption class="chart-head"><div><strong class="chart-title-row">${esc(title)}${helpKey ? helpTip(helpKey, { align: helpAlign }) : ''}</strong><span>${esc(caption)}</span></div><div class="chart-right"><strong class="chart-value">${esc(latestLabel)}</strong>${direction ? `<span class="chart-direction">${esc(direction)}</span>` : ''}</div></figcaption>`;
   if (!points.length) {
-    return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
+    return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
   }
   const minT = points[0].t, maxT = points[points.length - 1].t, spanT = Math.max(maxT - minT, 1);
   const rawMax = sharedScale && secondaryPoints.length
@@ -444,10 +615,10 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
   const legendMarkup = secondaryPoints.length
     ? `<div class="chart-legend"><span class="legend-item"><span class="legend-swatch solid" aria-hidden="true"></span>${esc(primaryLegend || 'Principal')}</span><span class="legend-item"><span class="legend-swatch dashed" aria-hidden="true"></span>${esc(secondaryLegend || 'Secundário')}</span></div>`
     : '';
-  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
 }
 
-function svgPercentileChart({ title, caption, latestLabel, metric, danger = false }) {
+function svgPercentileChart({ title, caption, latestLabel, metric, danger = false, helpKey = '', helpAlign = '', direction = '↓ menor é melhor' }) {
   const specs = [
     ['Mín', 'min'],
     ['Med', 'med'],
@@ -456,9 +627,10 @@ function svgPercentileChart({ title, caption, latestLabel, metric, danger = fals
     ['p95', 'p(95)'],
     ['Máx', 'max']
   ];
+  const headHtml = `<figcaption class="chart-head"><div><strong class="chart-title-row">${esc(title)}${helpKey ? helpTip(helpKey, { align: helpAlign }) : ''}</strong><span>${esc(caption)}</span></div><div class="chart-right"><strong class="chart-value">${esc(latestLabel)}</strong>${direction ? `<span class="chart-direction">${esc(direction)}</span>` : ''}</div></figcaption>`;
   const bars = specs.map(([label, key]) => ({ label, value: metricVal(metric, key) })).filter(item => item.value != null);
   if (!bars.length) {
-    return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
+    return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<div class="chart-empty">Sem amostras neste gráfico.</div></figure>`;
   }
   const left = 10, top = 24, bottomY = 98, height = bottomY - top, width = 300;
   const rawMax = Math.max(...bars.map(b => b.value), 0);
@@ -475,7 +647,7 @@ function svgPercentileChart({ title, caption, latestLabel, metric, danger = fals
     const y = (bottomY - barH).toFixed(1);
     return `<rect class="chart-bar" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" /><text class="chart-bar-val" x="${cx.toFixed(1)}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatCompactMs(b.value))}</text><text class="chart-label" x="${cx.toFixed(1)}" y="114" text-anchor="middle">${esc(b.label)}</text>`;
   }).join('');
-  return `<figure class="chart-card${danger ? ' chart-danger' : ''}"><figcaption class="chart-head"><div><strong>${esc(title)}</strong><span>${esc(caption)}</span></div><strong class="chart-value">${esc(latestLabel)}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${rectsMarkup}</svg></figure>`;
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${rectsMarkup}</svg></figure>`;
 }
 
 function svgTransferBarChart({ rxRate, txRate, rxTotal, txTotal }) {
@@ -491,21 +663,22 @@ function svgTransferBarChart({ rxRate, txRate, rxTotal, txTotal }) {
     const y = (bottomY - barH).toFixed(1);
     return `<rect class="${b.cls}" x="${b.cx - 28}" y="${y}" width="56" height="${barH.toFixed(1)}" rx="4" /><text class="chart-bar-val" x="${b.cx}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatBytesRate(b.rate))}</text><text class="chart-label" x="${b.cx}" y="114" text-anchor="middle">${esc(b.label)} (${esc(formatBytes(b.total))})</text>`;
   }).join('');
-  return `<figure class="chart-card"><figcaption class="chart-head"><div><strong>Taxa de Transferência</strong><span>Recebido vs. Enviado</span></div><strong class="chart-value">${esc(formatBytesRate(rx + tx))}</strong></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="Taxa de Transferência de Rede"><title>Taxa de Transferência de Rede</title><line class="chart-axis" x1="10" y1="${bottomY}" x2="310" y2="${bottomY}" />${markup}</svg></figure>`;
+  return `<figure class="chart-card"><figcaption class="chart-head"><div><strong class="chart-title-row">Taxa de Transferência${helpTip('chart_transfer')}</strong><span>Recebido vs. Enviado</span></div><div class="chart-right"><strong class="chart-value">${esc(formatBytesRate(rx + tx))}</strong><span class="chart-direction">⇄ tráfego de rede</span></div></figcaption><svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="Taxa de Transferência de Rede"><title>Taxa de Transferência de Rede</title><line class="chart-axis" x1="10" y1="${bottomY}" x2="310" y2="${bottomY}" />${markup}</svg></figure>`;
 }
 
 const HTTP_PHASES = [
   { key: 'http_req_blocked', label: 'Bloqueio (blocked)', p95Key: 'blockedP95', avgKey: 'blockedAvg', cls: 'blocked', desc: 'Espera por slot de conexão TCP' },
   { key: 'http_req_connecting', label: 'Conexão TCP (connecting)', p95Key: 'connectingP95', avgKey: 'connectingAvg', cls: 'connecting', desc: 'Estabelecimento da conexão TCP' },
-  { key: 'http_req_tls_handshaking', label: 'Handshake TLS (tls)', p95Key: 'tlsP95', avgKey: 'tlsAvg', cls: 'tls', desc: 'Negociação do certificado SSL/TLS' },
+  { key: 'http_req_tls_handshaking', label: 'Handshake TLS (tls)', p95Key: 'tlsP95', avgKey: 'tlsAvg', cls: 'tls', desc: 'Negociação do certificado SSL/TLS', align: 'align-right' },
   { key: 'http_req_sending', label: 'Envio (sending)', p95Key: 'sendingP95', avgKey: 'sendingAvg', cls: 'sending', desc: 'Envio dos dados da requisição' },
   { key: 'http_req_waiting', label: 'Espera / TTFB (waiting)', p95Key: 'waitingP95', avgKey: 'waitingAvg', cls: 'waiting', desc: 'Tempo até o primeiro byte do servidor' },
-  { key: 'http_req_receiving', label: 'Recebimento (receiving)', p95Key: 'receivingP95', avgKey: 'receivingAvg', cls: 'receiving', desc: 'Download do corpo da resposta' }
+  { key: 'http_req_receiving', label: 'Recebimento (receiving)', p95Key: 'receivingP95', avgKey: 'receivingAvg', cls: 'receiving', desc: 'Download do corpo da resposta', align: 'align-right' }
 ];
 
 function renderOverviewCharts(run) {
+  const guide = '<div class="tab-guide"><strong>Como ler esta aba:</strong> acompanhe se a velocidade (<em>Latência</em>) ficou baixa, se a entrega (<em>Vazão</em>) acompanhou os usuários simultâneos e se os <em>Erros</em> permaneceram zerados. Passe o mouse ou clique em <strong>ⓘ</strong> para detalhes.</div>';
   if (!Array.isArray(run.series) || !run.series.length) {
-    return run.status === 'executando' ? '<p class="detail-note">Coletando pontos para os gráficos em tempo real...</p>' : '';
+    return `${guide}${run.status === 'executando' ? '<p class="detail-note">Coletando pontos para os gráficos em tempo real...</p>' : ''}`;
   }
   const summaryMetrics = run.summary?.metrics || {};
   const p95Points = run.series.filter(p => p.p95 != null).map(p => ({ t: p.t, v: p.p95 }));
@@ -535,7 +708,9 @@ function renderOverviewCharts(run) {
       sharedScale: true,
       threshold: run.config.p95,
       thresholdLabel: run.config.p95 != null ? `${run.config.p95} ms` : null,
-      danger: p95Danger
+      danger: p95Danger,
+      helpKey: 'chart_latency',
+      direction: '↓ menor é melhor'
     }),
     svgChart({
       title: 'Vazão e VUs',
@@ -544,7 +719,9 @@ function renderOverviewCharts(run) {
       points: rpsPoints,
       secondaryPoints: vuPoints,
       primaryLegend: 'Vazão (req/s)',
-      secondaryLegend: 'VUs ativos'
+      secondaryLegend: 'VUs ativos',
+      helpKey: 'chart_rps_vus',
+      direction: '↑ maior é melhor'
     }),
     svgChart({
       title: 'Erros HTTP',
@@ -553,7 +730,10 @@ function renderOverviewCharts(run) {
       points: errPoints,
       threshold: run.config.errorPct,
       thresholdLabel: run.config.errorPct != null ? `${run.config.errorPct}%` : null,
-      danger: errDanger
+      danger: errDanger,
+      helpKey: 'chart_errors',
+      helpAlign: 'align-right',
+      direction: '↓ menor é melhor'
     })
   ];
 
@@ -573,7 +753,9 @@ function renderOverviewCharts(run) {
       secondaryPoints: txPoints,
       primaryLegend: 'Recebido (KB/s)',
       secondaryLegend: 'Enviado (KB/s)',
-      sharedScale: true
+      sharedScale: true,
+      helpKey: 'chart_transfer',
+      direction: '⇄ tráfego de rede'
     }));
   } else if (summaryMetrics.data_received || summaryMetrics.data_sent) {
     cards.push(svgTransferBarChart({
@@ -597,7 +779,9 @@ function renderOverviewCharts(run) {
       secondaryPoints: iterAvgPoints,
       primaryLegend: 'p95',
       secondaryLegend: 'Média',
-      sharedScale: true
+      sharedScale: true,
+      helpKey: 'chart_iteration',
+      direction: '↓ menor é melhor'
     }));
   } else if (summaryMetrics.iteration_duration) {
     const avgIter = metricVal(summaryMetrics.iteration_duration, 'avg');
@@ -605,7 +789,9 @@ function renderOverviewCharts(run) {
       title: 'Duração da Iteração',
       caption: 'Distribuição final (ms)',
       latestLabel: formatMs(avgIter),
-      metric: summaryMetrics.iteration_duration
+      metric: summaryMetrics.iteration_duration,
+      helpKey: 'chart_iteration',
+      direction: '↓ menor é melhor'
     }));
   }
 
@@ -617,7 +803,10 @@ function renderOverviewCharts(run) {
       caption: 'Mín · Med · Média · p90 · p95 · Máx (ms)',
       latestLabel: `Med ${formatMs(medDur, 0)}`,
       metric: summaryMetrics.http_req_duration,
-      danger: p95Danger
+      danger: p95Danger,
+      helpKey: 'chart_percentiles',
+      helpAlign: 'align-right',
+      direction: '↓ menor é melhor'
     }));
   } else if (run.series.some(p => p.iterRate != null)) {
     const iterRatePoints = run.series.map(p => ({ t: p.t, v: p.iterRate || 0 }));
@@ -626,16 +815,20 @@ function renderOverviewCharts(run) {
       title: 'Taxa de Iterações',
       caption: 'Iterações concluídas por segundo',
       latestLabel: `${lastIterRate.toFixed(1)} iter/s`,
-      points: iterRatePoints
+      points: iterRatePoints,
+      helpKey: 'chart_iter_rate',
+      helpAlign: 'align-right',
+      direction: '↑ maior é melhor'
     }));
   }
 
-  return `<div class="charts">${cards.join('')}</div>`;
+  return `${guide}<div class="charts">${cards.join('')}</div>`;
 }
 
 function renderTimingsTab(run) {
   const summaryMetrics = run.summary?.metrics || {};
   const series = Array.isArray(run.series) ? run.series : [];
+  const guide = '<div class="tab-guide"><strong>Como ler esta aba:</strong> cada chamada HTTP passa por etapas (conectar na rede, negociar HTTPS, enviar dados, esperar o servidor pensar e baixar a resposta). Aqui você descobre exatamente em qual etapa está o gargalo.</div>';
 
   const phaseData = HTTP_PHASES.map(phase => {
     const m = summaryMetrics[phase.key];
@@ -667,7 +860,7 @@ function renderTimingsTab(run) {
 
   const breakdownHtml = `<div class="timing-breakdown">
     <div class="timing-breakdown-head">
-      <strong>Decomposição média do tempo HTTP (Waterfall)</strong>
+      <strong>Decomposição média do tempo HTTP (Waterfall)${helpTip('waterfall')}</strong>
       <span>Soma média das fases: ${formatMs(totalAvg)}</span>
     </div>
     <div class="waterfall-bar">
@@ -676,7 +869,7 @@ function renderTimingsTab(run) {
     <div class="waterfall-legend">
       ${phaseData.map(p => {
         const share = totalAvg > 0 ? ((p.avg / totalAvg) * 100).toFixed(1) : '0.0';
-        return `<div class="waterfall-item"><span class="wf-dot wf-${p.cls}" aria-hidden="true"></span><div class="waterfall-item-text"><strong>${esc(p.label)} · ${share}%</strong><span>Méd: ${formatMs(p.avg)} · p95: ${formatMs(p.p95)} · Máx: ${formatMs(p.max)}</span></div></div>`;
+        return `<div class="waterfall-item"><span class="wf-dot wf-${p.cls}" aria-hidden="true"></span><div class="waterfall-item-text"><strong>${esc(p.label)} · ${share}%${helpTip(p.key, { align: p.align || '' })}</strong><span>Méd: ${formatMs(p.avg)} · p95: ${formatMs(p.p95)} · Máx: ${formatMs(p.max)}</span></div></div>`;
       }).join('')}
     </div>
   </div>`;
@@ -694,7 +887,10 @@ function renderTimingsTab(run) {
         secondaryPoints: avgPoints,
         primaryLegend: 'p95',
         secondaryLegend: 'Média',
-        sharedScale: true
+        sharedScale: true,
+        helpKey: phase.key,
+        helpAlign: phase.align || '',
+        direction: '↓ menor é melhor'
       });
     }
     if (phase.metric) {
@@ -702,13 +898,16 @@ function renderTimingsTab(run) {
         title: phase.label,
         caption: `${phase.desc} (ms)`,
         latestLabel: `Méd ${formatMs(metricVal(phase.metric, 'avg'))}`,
-        metric: phase.metric
+        metric: phase.metric,
+        helpKey: phase.key,
+        helpAlign: phase.align || '',
+        direction: '↓ menor é melhor'
       });
     }
-    return `<figure class="chart-card"><figcaption class="chart-head"><div><strong>${esc(phase.label)}</strong><span>${esc(phase.desc)}</span></div><strong class="chart-value">—</strong></figcaption><div class="chart-empty">Sem amostras nesta fase.</div></figure>`;
+    return `<figure class="chart-card"><figcaption class="chart-head"><div><strong class="chart-title-row">${esc(phase.label)}${helpTip(phase.key, { align: phase.align || '' })}</strong><span>${esc(phase.desc)}</span></div><div class="chart-right"><strong class="chart-value">—</strong><span class="chart-direction">↓ menor é melhor</span></div></figcaption><div class="chart-empty">Sem amostras nesta fase.</div></figure>`;
   }).join('');
 
-  return `${breakdownHtml}<div class="charts">${chartsMarkup}</div>`;
+  return `${guide}${breakdownHtml}<div class="charts">${chartsMarkup}</div>`;
 }
 
 const KNOWN_TRENDS = [
@@ -735,9 +934,19 @@ const KNOWN_OTHER_METRICS = [
 ];
 
 function renderSummaryTab(run) {
+  const guide = '<div class="tab-guide"><strong>Como ler esta aba:</strong> compara o caso mais rápido (<em>Mín</em>) e o típico (<em>Mediana</em>) até os 5% mais lentos (<em>p95</em>) e o pior pico isolado (<em>Máx</em>). Passe o mouse ou clique em <strong>ⓘ</strong> para entender qualquer termo.</div>';
+  const glossary = `<div class="percentile-glossary" aria-label="Guia rápido das colunas estatísticas">
+    <div class="glossary-item"><strong>Mín</strong><span>A resposta mais rápida do teste.</span></div>
+    <div class="glossary-item"><strong>Mediana</strong><span>Metade respondeu até este tempo (caso típico).</span></div>
+    <div class="glossary-item"><strong>Média</strong><span>Média aritmética (pode subir com picos).</span></div>
+    <div class="glossary-item"><strong>p(90)</strong><span>90% responderam até este tempo.</span></div>
+    <div class="glossary-item"><strong>p(95)</strong><span>95% responderam até este tempo (meta SLA).</span></div>
+    <div class="glossary-item"><strong>Máx</strong><span>A chamada mais lenta de todo o teste.</span></div>
+  </div>`;
+
   const metrics = run.summary?.metrics;
   if (!metrics) {
-    return `<div class="summary-table-card"><p class="hint">${run.status === 'executando' ? 'As tabelas estatísticas finais (mín, mediana, média, p90, p95 e máx) serão exibidas assim que o k6 concluir o resumo.' : 'Resumo estatístico do k6 indisponível para esta execução.'}</p></div>`;
+    return `${guide}<div class="summary-table-card"><p class="hint">${run.status === 'executando' ? 'As tabelas estatísticas finais (mín, mediana, média, p90, p95 e máx) serão exibidas assim que o k6 concluir o resumo.' : 'Resumo estatístico do k6 indisponível para esta execução.'}</p></div>`;
   }
 
   const trendKeys = new Set(KNOWN_TRENDS.map(([k]) => k));
@@ -748,7 +957,7 @@ function renderSummaryTab(run) {
     .filter(([k]) => metrics[k])
     .map(([key, label]) => {
       const m = metrics[key];
-      return `<tr><th scope="row">${esc(label)}<span class="k6-metric-code">${esc(key)}</span></th><td>${formatMs(metricVal(m, 'min'))}</td><td>${formatMs(metricVal(m, 'med'))}</td><td>${formatMs(metricVal(m, 'avg'))}</td><td>${formatMs(metricVal(m, 'p(90)'))}</td><td>${formatMs(metricVal(m, 'p(95)'))}</td><td>${formatMs(metricVal(m, 'max'))}</td></tr>`;
+      return `<tr><th scope="row"><span class="metric-label-row">${esc(label)}${helpTip(key)}</span><span class="k6-metric-code">${esc(key)}</span></th><td>${formatMs(metricVal(m, 'min'))}</td><td>${formatMs(metricVal(m, 'med'))}</td><td>${formatMs(metricVal(m, 'avg'))}</td><td>${formatMs(metricVal(m, 'p(90)'))}</td><td>${formatMs(metricVal(m, 'p(95)'))}</td><td>${formatMs(metricVal(m, 'max'))}</td></tr>`;
     }).join('');
 
   const otherKeys = new Set(KNOWN_OTHER_METRICS.map(([k]) => k));
@@ -786,15 +995,15 @@ function renderSummaryTab(run) {
         valText = val == null ? '—' : Number(val).toLocaleString('pt-BR');
         rateText = min != null && max != null ? `mín ${min} · máx ${max}` : '—';
       }
-      return `<tr><th scope="row">${esc(label)}<span class="k6-metric-code">${esc(key)}</span></th><td>${esc(kind)}</td><td>${esc(valText)}</td><td>${esc(rateText)}</td></tr>`;
+      return `<tr><th scope="row"><span class="metric-label-row">${esc(label)}${helpTip(key)}</span><span class="k6-metric-code">${esc(key)}</span></th><td>${esc(kind)}</td><td>${esc(valText)}</td><td>${esc(rateText)}</td></tr>`;
     }).join('');
 
-  return `<div class="summary-tables-grid">
+  return `${guide}${glossary}<div class="summary-tables-grid">
     <div class="summary-table-card">
       <h3>Métricas de Tempo (Trends)</h3>
       <div class="k6-summary-wrap">
         <table class="k6-summary-table">
-          <thead><tr><th scope="col">Métrica</th><th scope="col">Mín</th><th scope="col">Mediana</th><th scope="col">Média</th><th scope="col">p(90)</th><th scope="col">p(95)</th><th scope="col">Máx</th></tr></thead>
+          <thead><tr><th scope="col">Métrica</th><th scope="col">Mín${helpTip('col_min')}</th><th scope="col">Mediana${helpTip('col_med')}</th><th scope="col">Média${helpTip('col_avg')}</th><th scope="col">p(90)${helpTip('col_p90')}</th><th scope="col">p(95)${helpTip('col_p95', { align: 'align-right' })}</th><th scope="col">Máx${helpTip('col_max', { align: 'align-right' })}</th></tr></thead>
           <tbody>${trendRows}</tbody>
         </table>
       </div>
@@ -809,6 +1018,82 @@ function renderSummaryTab(run) {
       </div>
     </div>
   </div>`;
+}
+
+function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }) {
+  const metrics = run.summary?.metrics || {};
+  const series = Array.isArray(run.series) ? run.series : [];
+  const maxDur = metricVal(metrics.http_req_duration, 'max');
+  const insights = [];
+
+  // 1. Veredito geral e limites
+  if (run.status === 'executando') {
+    insights.push(`<strong>Em andamento:</strong> até agora foram processadas <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> (${Number(rps).toFixed(1)} req/s) com ${errors == null ? '—' : `${errors.toFixed(1)}%`} de erros.`);
+  } else if (run.status === 'interrompido') {
+    insights.push(`<strong>Teste interrompido:</strong> foram concluídas <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> (média de ${Number(rps).toFixed(1)} req/s) antes da parada manual.`);
+  } else if (run.config.mode !== 'script') {
+    const p95Limit = Number(run.config.p95);
+    const errLimit = Number(run.config.errorPct);
+    if (run.status === 'concluído') {
+      const margin = p95 != null && p95Limit > 0 ? Math.round(((p95Limit - p95) / p95Limit) * 100) : null;
+      const marginText = margin != null && margin > 0 ? ` (${margin}% abaixo do limite de ${p95Limit} ms)` : ` (limite de ${p95Limit} ms)`;
+      insights.push(`<strong>Resultado aprovado:</strong> o destino atendeu <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> (${Number(rps).toFixed(1)} req/s) com <b>${errors != null ? `${errors.toFixed(1)}%` : '0%'} de erros</b> e 95% das respostas em até <b>${formatMs(p95, 0)}</b>${marginText}.`);
+    } else {
+      const reasons = [];
+      if (p95 != null && p95 >= p95Limit) reasons.push(`a latência p95 chegou a ${formatMs(p95, 0)} (acima da meta de ${p95Limit} ms)`);
+      if (errors != null && errors > errLimit) reasons.push(`a taxa de erros ficou em ${errors.toFixed(1)}% (acima do máximo de ${errLimit}%)`);
+      insights.push(`<strong>Atenção aos limites:</strong> o teste terminou com status <b>${esc(run.status)}</b> após ${Number(requests).toLocaleString('pt-BR')} requisições${reasons.length ? ` porque ${reasons.join(' e ')}` : ''}.`);
+    }
+  } else {
+    insights.push(`<strong>Resumo do script:</strong> executou <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> a ${Number(rps).toFixed(1)} req/s${p95 != null ? `, com p95 em ${formatMs(p95, 0)}` : ''} (status: ${esc(run.status)}).`);
+  }
+
+  // 2. Onde o tempo foi gasto (Servidor/TTFB vs Rede/TLS vs Transferência)
+  const avgOf = (metricKey, seriesKey) => {
+    const fromSummary = metricVal(metrics[metricKey], 'avg');
+    if (fromSummary != null) return fromSummary;
+    const vals = series.map(p => p[seriesKey]).filter(v => v != null);
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  };
+  const waiting = avgOf('http_req_waiting', 'waitingAvg');
+  const blocked = avgOf('http_req_blocked', 'blockedAvg') ?? 0;
+  const connecting = avgOf('http_req_connecting', 'connectingAvg') ?? 0;
+  const tls = avgOf('http_req_tls_handshaking', 'tlsAvg') ?? 0;
+  const sending = avgOf('http_req_sending', 'sendingAvg') ?? 0;
+  const receiving = avgOf('http_req_receiving', 'receivingAvg') ?? 0;
+
+  if (waiting != null) {
+    const network = blocked + connecting + tls;
+    const transfer = sending + receiving;
+    const total = waiting + network + transfer;
+    if (total > 0) {
+      const waitShare = Math.round((waiting / total) * 100);
+      const netShare = Math.round((network / total) * 100);
+      if (waitShare >= 60) {
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> <b>${waitShare}%</b> do tempo (${formatMs(waiting)}) foi aguardando o processamento do servidor (<em>Espera / TTFB</em>); rede/TLS e download juntos levaram apenas ${formatMs(network + transfer)}.`);
+      } else if (netShare >= 35) {
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> a abertura de conexão e TLS consumiu <b>${netShare}%</b> do tempo médio (${formatMs(network)}), enquanto o servidor levou ${formatMs(waiting)}.`);
+      } else {
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> servidor (TTFB) levou ${formatMs(waiting)}, rede/TLS ${formatMs(network)} e transferência de dados ${formatMs(transfer)}.`);
+      }
+    }
+  }
+
+  // 3. Consistência (Mediana vs p95 vs Máximo)
+  if (medDur != null && p95 != null) {
+    const spikeNote = maxDur != null && maxDur > p95 * 2
+      ? `, com um pico pontual de <b>${formatMs(maxDur, 0)}</b> (comum ao abrir a primeira conexão HTTPS)`
+      : '';
+    if (p95 <= Math.max(medDur * 1.35, medDur + 15)) {
+      insights.push(`<strong>Estabilidade das respostas:</strong> comportamento muito consistente — metade das chamadas terminou em <b>${formatMs(medDur, 0)}</b> e 95% ficaram até <b>${formatMs(p95, 0)}</b>${spikeNote}.`);
+    } else {
+      insights.push(`<strong>Variação das respostas:</strong> metade das chamadas foi rápida (até <b>${formatMs(medDur, 0)}</b>), mas uma parcela subiu até <b>${formatMs(p95, 0)}</b> no p95${maxDur != null ? ` com pico máximo de ${formatMs(maxDur, 0)}` : ''}, indicando oscilação sob carga.`);
+    }
+  }
+
+  if (!insights.length) return '';
+  const cls = ['limites excedidos', 'falhou'].includes(run.status) ? 'warn' : run.status === 'concluído' ? 'ok' : '';
+  return `<div class="insights-box ${cls}"><div class="insights-head"><strong>Leitura rápida do resultado</strong><span>Explicação automática dos números</span></div><ul class="insights-list">${insights.map(item => `<li>${item}</li>`).join('')}</ul></div>`;
 }
 
 const statusHints = { erro_rede: 'Erro de rede / timeout', '200': '200 OK', '201': '201 Created', '204': '204 No Content', '400': '400 Bad Request', '401': '401 Não autorizado', '403': '403 Proibido', '404': '404 Não encontrado', '422': '422 Inválido', '429': '429 Rate limit', '500': '500 Erro interno', '502': '502 Bad Gateway', '503': '503 Indisponível', '504': '504 Gateway Timeout' };
@@ -869,6 +1154,7 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
     : '';
 
   const currentTab = activeRunTab.get(run.id) || 'overview';
+  const insightsHtml = renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors });
   const overviewHtml = `${renderOverviewCharts(run)}${renderDiagnostics(run)}`;
   const timingsHtml = renderTimingsTab(run);
   const summaryTabHtml = renderSummaryTab(run);
@@ -883,14 +1169,14 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   <div class="run-tabpanel" role="tabpanel" data-run-tabpanel="summary"${currentTab === 'summary' ? '' : ' hidden'}>${summaryTabHtml}</div>`;
 
   const visualDetails = collapsibleCharts
-    ? `<details class="run-details" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary>Gráficos, tempos HTTP e resumo estatístico</summary><div class="run-details-body">${tabbedBody}</div></details>`
-    : tabbedBody;
+    ? `<details class="run-details" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary>Leitura rápida, gráficos, tempos HTTP e resumo estatístico</summary><div class="run-details-body">${insightsHtml}${tabbedBody}</div></details>`
+    : `${insightsHtml}${tabbedBody}`;
 
   const iterSub = iterations != null ? `${Number(iterations).toLocaleString('pt-BR')} iter.${iterRate != null ? ` (${Number(iterRate).toFixed(1)}/s)` : ''}` : '—';
   const rpsSub = peakRps != null ? `Pico ${peakRps.toFixed(1)} req/s · ${run.config.vus ?? run.metrics.vus ?? '—'} VUs` : `${run.config.vus ?? run.metrics.vus ?? '—'} VUs`;
   const durSub = avgDur != null ? `Méd ${formatMs(avgDur, 0)}${medDur != null ? ` · Mediana ${formatMs(medDur, 0)}` : ''}` : 'Percentil 95';
 
-  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span>Requisições</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span>Vazão HTTP</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span>Latência p95</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span>Erros HTTP</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span>Dados recebidos</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span>Dados enviados</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span class="metric-label-row">Requisições${helpTip('req_count')}</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span class="metric-label-row">Vazão HTTP${helpTip('rps')}</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span class="metric-label-row">Latência p95${helpTip('p95')}</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span class="metric-label-row">Erros HTTP${helpTip('errors')}</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span class="metric-label-row">Dados recebidos${helpTip('data_rx', { align: 'align-right' })}</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span class="metric-label-row">Dados enviados${helpTip('data_tx', { align: 'align-right' })}</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(run.config.vus)} VUs · ${esc(run.config.duration)} s no patamar · rampa de ${esc(run.config.ramp)} s${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
 }
 
 function runSignature(run) {
@@ -1772,6 +2058,7 @@ async function repeatRun(run) {
 
 // Initialization
 updateThemeButton();
+hydrateOverviewHelp();
 updateBodyAvailability();
 syncPresetButtons();
 const initialView = viewFromHash();
@@ -1779,3 +2066,31 @@ if (initialView !== 'overview') navigate(initialView, { updateHash: false });
 Promise.all([loadSystems(), loadTests(), loadScripts()]).then(() => updateOverviewDashboard());
 refresh();
 setInterval(refresh, 2000);
+
+document.addEventListener('click', event => {
+  const helpBtn = event.target.closest('.help-btn');
+  if (helpBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    const wrap = helpBtn.closest('.help-wrap');
+    const wasOpen = wrap?.classList.contains('open');
+    document.querySelectorAll('.help-wrap.open').forEach(el => el.classList.remove('open'));
+    if (wrap && !wasOpen) {
+      wrap.classList.add('open');
+      helpBtn.focus();
+    }
+    return;
+  }
+  if (!event.target.closest('.help-popover')) {
+    document.querySelectorAll('.help-wrap.open').forEach(el => el.classList.remove('open'));
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    document.querySelectorAll('.help-wrap.open').forEach(el => el.classList.remove('open'));
+    if (document.activeElement?.classList?.contains('help-btn')) {
+      document.activeElement.blur();
+    }
+  }
+});
