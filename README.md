@@ -16,7 +16,7 @@ Configure um endpoint HTTP, o ambiente, a quantidade de usuários virtuais, a ra
 
 Quando o teste gera dados suficientes para o exportador do k6, um relatório HTML completo também fica disponível em `output/execucoes/<id>.k6.html` com botões para abrir ou baixar diretamente pelo painel.
 
-Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. Esta versão não oferece parâmetros de URL nem importação de scripts k6. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando PRODUÇÃO; só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
+Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. O formulário HTTP não oferece parâmetros de URL; scripts importados podem construir URLs conforme seu próprio código. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando PRODUÇÃO; só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
 
 ## Verificação
 
@@ -35,3 +35,11 @@ Para importar do QA Agent, selecione a pasta do projeto (ou informe o caminho ab
 Em **Novo teste**, configure opcionalmente um token Bearer, cabeçalhos personalizados e corpo JSON para POST, PUT e PATCH. Revise a prévia antes de iniciar: os valores de cabeçalhos, o token e o conteúdo do corpo ficam ocultos. Para JSON, o painel adiciona `Content-Type: application/json` se não informado. `Authorization` é reservado ao campo Bearer. Redirecionamentos automáticos estão desativados.
 
 Token, valores dos cabeçalhos e corpo são mantidos em memória e enviados ao processo k6 por sua variável de ambiente; eles não são salvos no script temporário nem no histórico do QA Pulse e são apagados do formulário após o início. Outros processos com acesso às variáveis de ambiente do processo k6 podem ter acesso aos valores: use uma conta de sistema protegida. O painel não exibe a saída de erro detalhada do k6 para evitar vazamentos. A URL, o método e o resultado continuam salvos no histórico; não coloque segredos na URL.
+
+## Scripts k6
+
+Em **Scripts k6**, importe um arquivo `.js` independente de até 128 KB, revise seu código, escolha o sistema e ambiente ou declare um destino avulso, informe variáveis e confirme que confia no script. Revise a prévia antes de executar. Os scripts ficam em `output/scripts-k6/` e o histórico registra nome e SHA-256 do conteúdo executado. O script mantém suas próprias opções de carga, duração e limites; os gráficos mostram as métricas HTTP disponíveis.
+
+A URL declarada é passada em `__ENV.PULSE_BASE_URL`, mas o painel não força o script a utilizá-la nem consegue identificar todos os destinos que ele acessará. A confirmação de produção depende do ambiente declarado. Execute apenas código confiável e revise também seus imports: o k6 pode acessar a rede, ler arquivos acessíveis e gerar arquivos. Somente o arquivo `.js` é copiado; dependências locais relativas e arquivos auxiliares não são importados.
+
+Valores das variáveis informadas são passados ao processo por variáveis de ambiente e não são gravados intencionalmente pelo painel. O próprio script, suas dependências ou as métricas que ele gerar podem expor ou gravar esses valores nos resultados, relatórios ou em outros destinos; revise-o antes de usar credenciais. Não grave segredos no código, que é salvo localmente. Outros processos autorizados a inspecionar o ambiente do k6 podem ver as variáveis.
