@@ -18,14 +18,49 @@ const form = $('#form');
 form.elements.production.addEventListener('change', updateProduction);
 async function api(path, options) { const response = await fetch(path, options); const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.'); return result; }
 const post = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-form.addEventListener('submit', async event => {
-  event.preventDefault();
-  $('#form-error').textContent = '';
-  const data = Object.fromEntries(new FormData(form)); data.production = form.elements.production.checked;
-  const submit = form.querySelector('[type=submit]'); submit.disabled = true;
-  try { running = await api('/api/run', post(data)); selected = running; navigate('execution'); await refresh(); }
-  catch (error) { $('#form-error').textContent = error.message; }
-  finally { submit.disabled = false; }
+let pendingRequest = null;
+const previewBox = $('#request-preview');
+function invalidatePreview() { pendingRequest = null; previewBox.hidden = true; }
+form.addEventListener('input', invalidatePreview);
+form.addEventListener('change', invalidatePreview);
+function updateBodyAvailability() {
+  const available = ['POST', 'PUT', 'PATCH'].includes(form.elements.method.value);
+  form.elements.jsonBody.disabled = !available;
+  $('#json-body-label').hidden = !available;
+}
+form.elements.method.addEventListener('change', updateBodyAvailability);
+updateBodyAvailability();
+$('#add-header').addEventListener('click', () => {
+  if ($('#header-fields').children.length >= 20) { $('#form-error').textContent = 'O limite é de 20 cabeçalhos.'; return; }
+  const row = document.createElement('div'); row.className = 'header-row';
+  row.innerHTML = '<label>Nome do cabeçalho<input class="header-name" maxlength="100" required placeholder="Ex.: Accept"></label><label>Valor<input class="header-value" type="password" maxlength="4096" autocomplete="off" required></label><button type="button" class="button subtle">Remover</button>';
+  row.querySelector('button').addEventListener('click', () => { row.remove(); invalidatePreview(); });
+  $('#header-fields').append(row); invalidatePreview();
+});
+form.addEventListener('submit', event => {
+  event.preventDefault(); $('#form-error').textContent = '';
+  const data = Object.fromEntries(new FormData(form));
+  data.production = form.elements.production.checked;
+  data.headers = [...document.querySelectorAll('#header-fields .header-row')].map(row => ({ name: row.querySelector('.header-name').value, value: row.querySelector('.header-value').value }));
+  if (data.jsonBody?.trim()) { try { JSON.parse(data.jsonBody); } catch { $('#form-error').textContent = 'O corpo precisa conter JSON válido.'; return; } }
+  const system = systems.find(s => s.id === data.systemId), env = system?.environments.find(e => e.id === data.environmentId);
+  let destination = data.url;
+  if (env) { try { const base = new URL(env.url); base.pathname = `${base.pathname.replace(/\/+$/, '')}/`; destination = new URL((data.path || '').replace(/^\/+/, ''), base).href; } catch { $('#form-error').textContent = 'Caminho do endpoint inválido.'; return; } }
+  pendingRequest = data;
+  const headerNames = data.headers.map(h => h.name.trim()).filter(Boolean);
+  if (data.jsonBody?.trim() && !headerNames.some(n => n.toLowerCase() === 'content-type')) headerNames.push('Content-Type');
+  $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${esc(data.vus)} VUs · ${esc(data.ramp)} s de rampa · ${esc(data.duration)} s no patamar</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
+  previewBox.hidden = false; previewBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+$('#confirm-run').addEventListener('click', async () => {
+  if (!pendingRequest) return;
+  const button = $('#confirm-run'); button.disabled = true; $('#form-error').textContent = '';
+  try {
+    running = await api('/api/run', post(pendingRequest)); selected = running;
+    form.elements.token.value = ''; form.elements.jsonBody.value = ''; $('#header-fields').replaceChildren(); invalidatePreview();
+    navigate('execution'); await refresh();
+  } catch (error) { $('#form-error').textContent = error.message; invalidatePreview(); $('#form-error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  finally { button.disabled = false; }
 });
 $('#stop').addEventListener('click', async () => { $('#stop').disabled = true; try { await api('/api/stop', post({})); } catch (error) { window.alert(error.message); } finally { $('#stop').disabled = false; } });
 function summary(run) {

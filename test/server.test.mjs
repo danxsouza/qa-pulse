@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { validate, scriptFor, createServer, selectFolder } from '../server.mjs';
+import { validate, validateRequest, scriptFor, createServer, selectFolder } from '../server.mjs';
 const valid = { url: 'http://localhost:1234/', method: 'GET', environment: 'teste', production: false, vus: 2, duration: 1, ramp: 0, p95: 500, errorPct: 1 };
 test('valida o destino, limites e confirmação de produção', () => {
   assert.equal(validate(valid).vus, 2);
@@ -10,7 +10,7 @@ test('valida o destino, limites e confirmação de produção', () => {
 });
 test('gera cenário e limites para o k6', () => {
   const script = scriptFor(validate(valid));
-  assert.match(script, /http\.request\("GET", "http:\/\/localhost:1234\/"\)/);
+  assert.match(script, /http\.request\("GET", "http:\/\/localhost:1234\/", request.body/);
   assert.match(script, /p\(95\)<500/);
   assert.match(script, /rate<=0\.01/);
 });
@@ -75,4 +75,20 @@ test('selectFolder adapta comando por plataforma e trata fallback', async () => 
     selectFolder('linux', async () => { const err = new Error('not found'); err.code = 'ENOENT'; throw err; }),
     /Seletor de pastas indisponível/
   );
+});
+
+test('valida corpo, Bearer e cabeçalhos sem colocar valores no script', () => {
+  const request = validateRequest({ token: 'token-ficticio', jsonBody: '{"chave":"valor-ficticio"}', headers: [{ name: 'X-Api-Key', value: 'chave-ficticia' }] }, 'POST');
+  assert.equal(request.headers.Authorization, 'Bearer token-ficticio');
+  assert.equal(request.headers['Content-Type'], 'application/json');
+  assert.equal(request.body, '{"chave":"valor-ficticio"}');
+  assert.ok(!scriptFor(validate({ ...valid, method: 'POST' })).includes('token-ficticio'));
+  for (const input of [
+    { token: 'linha\nextra' }, { headers: [{ name: 'Authorization', value: 'segredo' }] },
+    { headers: [{ name: 'X-Test', value: 'a\r\nb' }] },
+    { headers: [{ name: 'X-Test', value: 'a' }, { name: 'x-test', value: 'b' }] },
+    { headers: [{ name: 'Content-Type', value: 'text/plain' }], jsonBody: '{}' },
+    { jsonBody: '{' }
+  ]) assert.throws(() => validateRequest(input, 'POST'));
+  assert.throws(() => validateRequest({ jsonBody: '{}' }, 'GET'));
 });

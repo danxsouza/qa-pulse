@@ -34,8 +34,35 @@ export function validate(input) {
   return { url: url.href, method, environment, production: input.production, ...(input.systemId ? { system: input.system, systemId: input.systemId, environmentId: input.environmentId } : {}), vus: number('vus', 1, 200), duration: number('duration', 1, 3600), ramp: number('ramp', 0, 600), p95: number('p95', 1, 60000), errorPct: number('errorPct', 0, 100) };
 }
 
+export function validateRequest(input, method) {
+  const token = input.token || '';
+  if (typeof token !== 'string' || token.length > 4096 || (token && (!/^[\x21-\x7e]+$/.test(token)))) throw new Error('Token Bearer inválido: use caracteres visíveis sem espaços.');
+  const entries = input.headers ?? [];
+  if (!Array.isArray(entries) || entries.length > 20) throw new Error('Informe no máximo 20 cabeçalhos.');
+  const headers = Object.create(null), seen = new Set();
+  const forbidden = new Set(['authorization', 'host', 'content-length', 'transfer-encoding', 'connection']);
+  for (const entry of entries) {
+    if (!entry || typeof entry.name !== 'string' || typeof entry.value !== 'string') throw new Error('Cabeçalho inválido.');
+    const name = entry.name.trim(), lower = name.toLowerCase(), value = entry.value;
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || name.length > 100 || forbidden.has(lower) || seen.has(lower)) throw new Error('Nome de cabeçalho inválido, reservado ou duplicado. Use o campo Bearer para Authorization.');
+    if (value.length > 4096 || /[\r\n\x00-\x1f\x7f]/.test(value)) throw new Error('Valor de cabeçalho inválido.');
+    seen.add(lower); headers[name] = value;
+  }
+  const jsonBody = input.jsonBody || '';
+  if (typeof jsonBody !== 'string' || jsonBody.length > 12000) throw new Error('Corpo JSON inválido ou muito grande.');
+  if (jsonBody.trim()) {
+    if (!['POST', 'PUT', 'PATCH'].includes(method)) throw new Error('Corpo JSON é permitido apenas para POST, PUT e PATCH.');
+    try { JSON.parse(jsonBody); } catch { throw new Error('O corpo precisa conter JSON válido.'); }
+    const contentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type');
+    if (contentType && !/^application\/json(?:\s*;|$)/i.test(contentType[1].trim())) throw new Error('Para corpo JSON, Content-Type deve ser application/json.');
+    if (!contentType) headers['Content-Type'] = 'application/json';
+  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return { headers, body: jsonBody.trim() ? jsonBody : null };
+}
+
 export function scriptFor(c) {
-  return `import http from 'k6/http';\nexport const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nexport default function () { http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}); }\n`;
+  return `import http from 'k6/http';\nexport const options = ${JSON.stringify({ stages: [...(c.ramp ? [{ duration: `${c.ramp}s`, target: c.vus }] : []), { duration: `${c.duration}s`, target: c.vus }], thresholds: { http_req_duration: [`p(95)<${c.p95}`], http_req_failed: [`rate<=${c.errorPct / 100}`] } })};\nconst request = JSON.parse(__ENV.QA_PULSE_REQUEST || '{}');\nexport default function () { http.request(${JSON.stringify(c.method)}, ${JSON.stringify(c.url)}, request.body, { headers: request.headers, redirects: 0 }); }\n`;
 }
 function k6Status() {
   const result = spawnSync('k6', ['version'], { encoding: 'utf8', timeout: 3000 });
@@ -54,7 +81,7 @@ function publicRun(run) {
   const metrics = { ...data.metrics, p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null, rps: data.metrics.requests / Math.max(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000, 1) };
   return { ...data, metrics };
 }
-async function start(config) {
+async function start(config, request) {
   if (active || starting) throw new Error('Já existe uma execução em andamento.');
   starting = true;
   try {
@@ -66,10 +93,8 @@ async function start(config) {
   await writeFile(scriptPath, scriptFor(config));
   const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, p95: null, rps: 0 }, summary: null, message: null, samples: [] };
   active = run;
-  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, QA_PULSE_REQUEST: JSON.stringify(request) } });
   run.child = child;
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-4000); });
   createInterface({ input: child.stdout }).on('line', line => {
     let event; try { event = JSON.parse(line); } catch { return; }
     if (event.type !== 'Point') return;
@@ -84,7 +109,7 @@ async function start(config) {
     run.endedAt = new Date().toISOString();
     try { run.summary = JSON.parse(await readFile(summaryPath, 'utf8')); } catch { /* interrupted or unable to produce a summary */ }
     run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
-    run.message = run.message || (run.status === 'falhou' ? (stderr.trim() || `k6 encerrou com código ${code ?? signal}.`) : null);
+    run.message = run.message || (run.status === 'falhou' ? `k6 encerrou com código ${code ?? signal}. Verifique a configuração e o acesso ao destino.` : null);
     try { await save(publicRun(run)); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
     const { unlink } = await import('node:fs/promises');
     await Promise.allSettled([unlink(scriptPath), unlink(summaryPath)]);
@@ -178,7 +203,7 @@ export function createServer({ pickFolder = selectFolder } = {}) {
       }
       if (req.method === 'POST' && path === '/api/import/preview') return reply(res, 200, await previewAgent((await body(req)).folder));
       if (req.method === 'POST' && path === '/api/import/confirm') return reply(res, 200, await catalog.import((await body(req)).systems));
-      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); return reply(res, 201, await start(config)); }
+      if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = validate(input.systemId ? resolveTarget(await catalog.read(), input) : input); const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request)); }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
     } catch (error) { return reply(res, 400, { error: error.message }); }
