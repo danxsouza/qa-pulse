@@ -1781,6 +1781,44 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
   font: 12px/1.55 var(--font-mono);
 }
 
+.code-editor { position: relative; }
+.code-editor .code-highlight {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  overflow: hidden;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+  pointer-events: none;
+  color: var(--text);
+}
+.code-editor .script-editor {
+  position: relative;
+  display: block;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+  -webkit-text-fill-color: transparent;
+}
+.code-editor .script-editor::placeholder { color: var(--muted); -webkit-text-fill-color: var(--muted); }
+.code-editor .script-editor::selection { background: rgba(96, 165, 250, 0.35); }
+.syntax-keyword { color: #7c3aed; font-weight: 600; }
+.syntax-string { color: #087443; }
+.syntax-number { color: #a43c05; }
+.syntax-comment { color: #52637a; font-style: italic; }
+html[data-theme=dark] .syntax-keyword { color: #c4a7ff; }
+html[data-theme=dark] .syntax-string { color: #8ed9aa; }
+html[data-theme=dark] .syntax-number { color: #f9ba7a; }
+html[data-theme=dark] .syntax-comment { color: #a2b3cc; }
+@media (forced-colors: active) {
+  .code-editor .code-highlight { display: none; }
+  .code-editor .script-editor { color: CanvasText; -webkit-text-fill-color: CanvasText; background: Canvas; }
+}
+
 .script-trust {
   margin-top: 20px;
 }

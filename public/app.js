@@ -1,4 +1,5 @@
 import { compareRuns, analyzeStability, metricsOf } from './comparison.js';
+import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -46,6 +47,18 @@ const systemSelect = $('#run-system');
 const environmentSelect = $('#run-environment');
 const routeSelect = $('#run-route');
 const scriptForm = $('#script-form');
+const scriptEditor = $('#script-source');
+const scriptHighlight = $('#script-highlight');
+function syncScriptHighlight() {
+  scriptHighlight.innerHTML = highlightJavaScript(scriptEditor.value) + '\n';
+  scriptHighlight.scrollTop = scriptEditor.scrollTop;
+  scriptHighlight.scrollLeft = scriptEditor.scrollLeft;
+}
+scriptEditor.addEventListener('input', syncScriptHighlight);
+scriptEditor.addEventListener('scroll', () => {
+  scriptHighlight.scrollTop = scriptEditor.scrollTop;
+  scriptHighlight.scrollLeft = scriptEditor.scrollLeft;
+});
 const scriptSystem = $('#script-system');
 const scriptEnv = $('#script-environment');
 const baseSelect = $('#compare-base');
@@ -414,6 +427,7 @@ $('#edit-generated-script').addEventListener('click', async () => {
     updateTestContext('script');
     $('#script-name').value = 'teste-gerado.js';
     $('#script-source').value = generated.source;
+    syncScriptHighlight();
     scriptSystem.value = '';
     updateScriptSystem();
     scriptForm.elements.url.value = generated.target.url;
@@ -1811,6 +1825,7 @@ async function showScript() {
   currentScript = null;
   scriptForm.elements.trusted.checked = false;
   $('#script-source').value = '';
+  syncScriptHighlight();
   const id = $('#script-select').value;
   if (!id) return;
   try {
@@ -1818,6 +1833,7 @@ async function showScript() {
     if ($('#script-select').value !== id) return;
     currentScript = script;
     $('#script-source').value = script.source;
+    syncScriptHighlight();
     $('#script-name').value = script.name;
   } catch (error) { $('#script-error').textContent = error.message; }
 }
@@ -1847,6 +1863,7 @@ $('#new-script').addEventListener('click', async () => {
   updateTestContext('script');
   $('#script-name').value = 'novo-teste.js';
   $('#script-source').value = '';
+  syncScriptHighlight();
   invalidateScriptReview();
   $('#script-source').focus();
 });
