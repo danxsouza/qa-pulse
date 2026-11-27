@@ -274,7 +274,7 @@ header {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 0 36px;
+  padding: 0 32px;
   background: var(--card);
   font-weight: 600;
   font-size: 13px;
@@ -312,9 +312,9 @@ html[data-theme=dark] .theme-toggle .theme-icon-moon {
 }
 
 main {
-  max-width: 1240px;
-  margin: auto;
-  padding: 34px 36px 72px;
+  width: 100%;
+  max-width: none;
+  padding: 28px 32px 64px;
 }
 
 .page-heading {
@@ -962,9 +962,7 @@ textarea[name="jsonBody"] {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
 }
 
 /* Run Tabs & Detailed Panels */
@@ -1852,7 +1850,7 @@ dialog label {
 }
 
 /* Responsive Breakpoints */
-@media (max-width: 1024px) {
+@media (max-width: 1180px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1866,7 +1864,7 @@ dialog label {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .charts {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1914,7 +1912,8 @@ dialog label {
   .trend-charts,
   .history-toolbar,
   .header-row,
-  .waterfall-legend {
+  .waterfall-legend,
+  .charts {
     grid-template-columns: 1fr;
   }
   .wide {
