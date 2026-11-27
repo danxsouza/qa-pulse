@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareRuns, metricsOf, thresholdsOf } from '../public/comparison.js';
+import { compareRuns, metricsOf, thresholdsOf, analyzeStability } from '../public/comparison.js';
 const run = (id, options = {}) => ({
   id, status: 'concluído', startedAt: '2026-11-27T10:00:00Z', endedAt: '2026-11-27T10:00:10Z',
   config: { system: 'Loja', environment: 'hml', url: 'https://example.test/', production: false, method: 'GET', vus: 5, duration: 10, ramp: 0, p95: 500, errorPct: 1 },
@@ -40,4 +40,26 @@ test('mostra limites do k6 e seus resultados, incluindo formato alternativo', ()
   const results = thresholdsOf(run('a', { summary: { metrics: { check: { thresholds: { 'rate>0.9': { ok: false } } }, http_req_duration: { thresholds: { 'p(95)<500': false, 'p(99)<800': true } } } } }));
   assert.deepEqual(results.map(r => r.ok), [false, true, false]);
   assert.deepEqual(thresholdsOf(run('b', { summary: { metrics: {} } })), []);
+});
+test('classifica estabilidade e tendência entre execuções do mesmo teste', () => {
+  assert.equal(analyzeStability([run('1')]).classification, 'dados insuficientes');
+  const stable = analyzeStability([run('1'), run('2', { startedAt: '2026-11-27T11:00:00Z' })]);
+  assert.equal(stable.classification, 'estável');
+  assert.equal(stable.p95DeltaPct, 0);
+
+  const regression = analyzeStability([
+    run('1'),
+    run('2', { startedAt: '2026-11-27T11:00:00Z', summary: { metrics: { http_req_duration: { 'p(95)': 260 }, http_reqs: { count: 100, rate: 10 }, http_req_failed: { rate: 0.01 } } } })
+  ]);
+  assert.equal(regression.classification, 'regressão');
+  assert.equal(regression.p95DeltaPct, 30);
+
+  const unstable = analyzeStability([
+    run('1', { status: 'falhou', summary: null }),
+    run('2', { startedAt: '2026-11-27T11:00:00Z' }),
+    run('3', { startedAt: '2026-11-27T12:00:00Z' })
+  ]);
+  assert.equal(unstable.classification, 'instável');
+  assert.equal(unstable.failed, 1);
+  assert.equal(unstable.passed, 2);
 });

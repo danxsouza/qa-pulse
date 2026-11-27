@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCatalog, previewAgent, resolveTarget } from '../catalog.mjs';
+import { createCatalog, previewAgent, resolveTarget, cleanRoutePath } from '../catalog.mjs';
 import { validate } from '../server.mjs';
 
 async function fixture(t) { const dir = await mkdtemp(join(tmpdir(), 'qa-pulse-catalog-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
@@ -39,4 +39,38 @@ test('destino cadastrado determina produção e impede escapar da URL base', () 
   assert.throws(() => validate(target), /Confirme/);
   assert.equal(validate({ ...target, productionConfirmation: 'PRODUÇÃO' }).system, 'Loja');
   for (const path of ['../outro', '//outro.test', 'https://outro.test/', 'a?token=x']) assert.throws(() => resolveTarget(systems, { ...input, path }));
+});
+test('importa apiUrl e extrai rotas estáticas do QA Agent ignorando caminhos inválidos', async t => {
+  const dir = await fixture(t);
+  await mkdir(join(dir, 'sistemas'));
+  await mkdir(join(dir, 'routes', 'acme', 'loja'), { recursive: true });
+  await writeFile(join(dir, 'sistemas', 'acme-loja.json'), JSON.stringify({
+    nome: 'acme-loja',
+    ambientes: {
+      homologacao: { url: 'https://front.example.test/', apiUrl: 'https://api.example.test/v1/' },
+      igual: { url: 'https://mesma.example.test/', apiUrl: 'https://mesma.example.test/' }
+    }
+  }));
+  await writeFile(join(dir, 'routes', 'acme', 'loja', 'PedidosRotas.ts'), `
+    export const PedidosRotas = {
+      listar: "api/pedidos",
+      detalhe: (id: number) => \`api/pedidos/\${id}\`,
+      raiz: "/",
+      relativo: "./",
+      escapa: "../segredo",
+      duplicado: "/api/pedidos",
+      criar: "api/pedidos/criar"
+    };
+  `);
+  const result = await previewAgent(dir);
+  assert.deepEqual(result.systems[0].environments.map(e => [e.name, e.url]), [
+    ['homologacao', 'https://front.example.test/'],
+    ['homologacao (API)', 'https://api.example.test/v1/'],
+    ['igual', 'https://mesma.example.test/']
+  ]);
+  assert.deepEqual(result.systems[0].routes, [
+    { name: 'listar', path: 'api/pedidos' },
+    { name: 'criar', path: 'api/pedidos/criar' }
+  ]);
+  for (const bad of ['', '/', './', '../a', 'a?b=1', 'a#b']) assert.throws(() => cleanRoutePath(bad));
 });
