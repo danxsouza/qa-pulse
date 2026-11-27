@@ -1011,7 +1011,7 @@ textarea[name="jsonBody"] {
   background: var(--accent-bg);
 }
 
-.help-popover {
+.help-wrap .help-popover {
   display: none;
   position: absolute;
   top: calc(100% + 7px);
@@ -1037,7 +1037,7 @@ textarea[name="jsonBody"] {
 }
 
 .help-wrap:hover .help-popover,
-.help-wrap:focus-within .help-popover,
+.help-btn:focus-visible + .help-popover,
 .help-wrap.open .help-popover {
   display: block;
 }
