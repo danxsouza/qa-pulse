@@ -1544,6 +1544,34 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
   padding: 12px;
 }
 
+.chart-card:has([data-chart-expand]) { cursor: zoom-in; }
+.chart-expand {
+  display: block;
+  margin: 8px 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.chart-expand:hover { border-color: var(--accent); }
+
+#chart-dialog:modal {
+  width: calc(100vw - 32px);
+  max-width: none;
+  height: calc(100dvh - 32px);
+  max-height: none;
+  overflow: auto;
+}
+.chart-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; }
+.chart-dialog-header h1 { margin: 0; }
+#chart-dialog-content .chart-card { cursor: default; padding: 20px; }
+#chart-dialog-content .chart-svg { max-height: 65dvh; }
+#chart-dialog-content .chart-head strong { font-size: 16px; }
+#chart-dialog-content .chart-head span, #chart-dialog-content .chart-legend { font-size: 13px; }
+
 .chart-head {
   display: flex;
   justify-content: space-between;
