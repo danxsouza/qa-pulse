@@ -51,7 +51,7 @@ test('executa o script revisado no k6, com variáveis temporárias e confirmaç�
   assert.equal((await post('/api/scripts/run', { ...input, trusted: false })).status, 400);
   assert.equal((await post('/api/scripts/run', { ...input, hash: 'invalido' })).status, 400);
   assert.equal((await post('/api/scripts/run', { ...input, production: true })).status, 400);
-  const response = await post('/api/scripts/run', input); assert.equal(response.status, 201); const run = await response.json();
+  const response = await post('/api/scripts/run', { ...input, production: true, productionConfirmation: 'producao' }); assert.equal(response.status, 201); const run = await response.json();
   let saved; for (let i = 0; i < 100; i++) { await new Promise(resolve => setTimeout(resolve, 100)); const list = await (await fetch(base + '/api/history')).json(); saved = list.find(r => r.id === run.id); if (saved) break; }
   assert.equal(saved?.status, 'concluído'); assert.equal(received, 'segredo-ficticio'); assert.equal(saved.config.mode, 'script'); assert.equal(saved.config.scriptHash, imported.hash);
   assert.ok(!JSON.stringify(saved).includes('segredo-ficticio'));

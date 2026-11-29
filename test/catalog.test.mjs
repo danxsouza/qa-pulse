@@ -36,7 +36,7 @@ test('destino cadastrado determina produção e impede escapar da URL base', () 
   const input = { systemId: 's', environmentId: 'e', path: 'produtos', production: false, environment: 'falso', url: 'https://outro.test', method: 'GET', vus: 1, duration: 1, ramp: 0, p95: 100, errorPct: 1 };
   const target = resolveTarget(systems, input);
   assert.equal(target.url, 'https://example.com/api/produtos'); assert.equal(target.production, true);
-  assert.throws(() => validate(target), /Confirme/);
+  assert.throws(() => validate(target), /confirmar/);
   assert.equal(validate({ ...target, productionConfirmation: 'PRODUÇÃO' }).system, 'Loja');
   for (const path of ['../outro', '//outro.test', 'https://outro.test/', 'a?token=x']) assert.throws(() => resolveTarget(systems, { ...input, path }));
 });

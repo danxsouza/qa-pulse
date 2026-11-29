@@ -13,7 +13,7 @@ test('retorna erros em português para campos obrigatórios, URL inválida e pro
   const missing = validatePageForm({ url: '', environment: '', production: true });
   assert.match(missing.errors.url, /Informe o endereço/);
   assert.match(missing.errors.environment, /Informe o ambiente/);
-  assert.match(missing.errors.productionConfirmation, /Digite PRODUÇÃO/);
+  assert.match(missing.errors.productionConfirmation, /Digite producao/);
   for (const url of ['ftp://exemplo.com', 'https://user:pass@exemplo.com', 'https://exemplo.com/?token=1', 'https://exemplo.com/#trecho', 'https://']) {
     assert.ok(validatePageForm({ url, environment: 'teste' }).errors.url, url);
   }
