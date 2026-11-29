@@ -1599,18 +1599,7 @@ html[data-theme=dark] .wf-waiting { fill: #3b82f6; background-color: #3b82f6; }
 }
 
 .chart-card:has([data-chart-expand]) { cursor: zoom-in; }
-.chart-expand {
-  display: block;
-  margin: 8px 0 0 auto;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
-}
-.chart-expand:hover { border-color: var(--accent); }
+.chart-card [data-chart-expand]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 
 #chart-dialog:modal {
   width: calc(100vw - 32px);

@@ -1,10 +1,11 @@
 import { cleanUrl } from './catalog.mjs';
+import { isProductionConfirmed } from './public/production-confirmation.js';
 
 export function validateBrowserTest(input) {
   const url = cleanUrl(input.url);
   const environment = typeof input.environment === 'string' ? input.environment.trim() : '';
   if (!environment || environment.length > 80 || typeof input.production !== 'boolean') throw new Error('Informe o ambiente e sua classificação.');
-  if (input.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
+  if (input.production && !isProductionConfirmed(input.productionConfirmation)) throw new Error('Digite producao para confirmar a execução em produção.');
   const selector = typeof input.selector === 'string' ? input.selector.trim() : '';
   if (selector.length > 300 || /[\x00-\x1f\x7f]/.test(selector)) throw new Error('Seletor de interação inválido.');
   return { mode: 'browser', method: 'BROWSER', url, environment, production: input.production, ...(selector ? { selector } : {}) };

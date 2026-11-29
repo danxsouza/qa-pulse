@@ -9,6 +9,7 @@ import { createCatalog, previewAgent, resolveTarget, cleanUrl } from './catalog.
 import { createScripts, validateVariables } from './scripts-k6.mjs';
 import { createTestCatalog } from './saved-tests.mjs';
 import { validateBrowserTest, browserScript } from './browser-test.mjs';
+import { isProductionConfirmed } from './public/production-confirmation.js';
 import { dirname } from 'node:path';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -17,7 +18,7 @@ const catalog = createCatalog(join(root, 'output', 'sistemas.json'));
 const port = Number(process.env.PORT || 4317);
 let active = null;
 let starting = false;
-const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/browser-report.js': ['browser-report.js', 'text/javascript; charset=utf-8'], '/browser-form.js': ['browser-form.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/browser-report.js': ['browser-report.js', 'text/javascript; charset=utf-8'], '/browser-form.js': ['browser-form.js', 'text/javascript; charset=utf-8'], '/production-confirmation.js': ['production-confirmation.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
 
 export function validate(input) {
   let url;
@@ -34,7 +35,7 @@ export function validate(input) {
   const environment = String(input.environment || '').trim();
   if (!environment || environment.length > 80) throw new Error('Informe o ambiente (até 80 caracteres).');
   if (input.production !== true && input.production !== false) throw new Error('Informe se o ambiente é de produção.');
-  if (input.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
+  if (input.production && !isProductionConfirmed(input.productionConfirmation)) throw new Error('Digite producao para confirmar a execução em produção.');
   const hasStatus = input.expectedStatus !== undefined && input.expectedStatus !== null && String(input.expectedStatus).trim() !== '';
   const expectedStatus = hasStatus ? number('expectedStatus', 100, 599) : null;
   const rawExpectedBody = input.expectedBody == null ? '' : String(input.expectedBody);
@@ -571,7 +572,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         const url = cleanUrl(destination.url);
         const environment = typeof destination.environment === 'string' ? destination.environment.trim() : '';
         if (!environment || environment.length > 80 || typeof destination.production !== 'boolean') throw new Error('Informe o ambiente e sua classificação.');
-        if (destination.production && input.productionConfirmation !== 'PRODUÇÃO') throw new Error('Confirme a execução em produção.');
+        if (destination.production && !isProductionConfirmed(input.productionConfirmation)) throw new Error('Digite producao para confirmar a execução em produção.');
         const variables = validateVariables(input.variables || []);
         variables.PULSE_BASE_URL = url;
         const link = await linkedTest(input, 'script');

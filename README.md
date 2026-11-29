@@ -20,7 +20,7 @@ Para testes HTTP visuais, o resultado e o histórico exibem um relatório orient
 
 Na visão geral, a aprovação considera somente execuções com resultados de limites disponíveis; falhas de execução são contadas separadamente. O p95 exibido pertence à execução finalizada identificada no cartão, e não é uma média entre testes diferentes. Para analisar tendências de um teste, use o filtro do histórico e confira as diferenças de configuração na comparação.
 
-Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. O formulário HTTP aceita parâmetros de consulta apenas em memória; scripts importados podem construir URLs conforme seu próprio código. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando PRODUÇÃO; só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
+Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. O formulário HTTP aceita parâmetros de consulta apenas em memória; scripts importados podem construir URLs conforme seu próprio código. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando `producao` (acentos e maiúsculas são opcionais); só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
 
 ## Verificação
 

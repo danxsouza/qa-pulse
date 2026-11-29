@@ -760,7 +760,7 @@ function hydrateOverviewHelp() {
   }
 }
 
-const chartExpandButton = title => `<button type="button" class="chart-expand" data-chart-expand aria-label="Ampliar gráfico: ${esc(title)}">Ampliar</button>`;
+const chartExpandAttributes = title => `data-chart-expand tabindex="0" role="button" aria-label="Ampliar gráfico: ${esc(title)}"`;
 const chartDialog = $('#chart-dialog');
 const chartDialogContent = $('#chart-dialog-content');
 let chartObserver = null;
@@ -769,15 +769,15 @@ let chartSource = null;
 
 function showExpandedChart(card) {
   const copy = card.cloneNode(true);
-  copy.querySelectorAll('[data-chart-expand], .help-wrap').forEach(el => el.remove());
+  copy.querySelectorAll('.help-wrap').forEach(el => el.remove());
+  const expanded = copy.querySelector('[data-chart-expand]');
+  if (expanded) { expanded.removeAttribute('data-chart-expand'); expanded.removeAttribute('tabindex'); expanded.setAttribute('role', 'img'); expanded.setAttribute('aria-label', expanded.querySelector('title')?.textContent || 'Gráfico ampliado'); }
   chartDialogContent.replaceChildren(copy);
 }
 
-document.addEventListener('click', event => {
-  const card = event.target.closest('.chart-card');
-  if (!card || chartDialog.contains(card) || !card.querySelector('[data-chart-expand]')) return;
-  if (event.target.closest('button, a') && !event.target.closest('[data-chart-expand]')) return;
+function openChart(card) {
   const button = card.querySelector('[data-chart-expand]');
+  if (!button || chartDialog.contains(card)) return;
   chartOpener = button;
   const title = button.getAttribute('aria-label').replace('Ampliar gráfico: ', '');
   $('#chart-dialog-title').textContent = title;
@@ -794,6 +794,16 @@ document.addEventListener('click', event => {
   }
   chartDialog.showModal();
   $('#chart-dialog-close').focus();
+}
+document.addEventListener('click', event => {
+  const card = event.target.closest('.chart-card');
+  if (!card || event.target.closest('button, a')) return;
+  openChart(card);
+});
+document.addEventListener('keydown', event => {
+  if (!['Enter', ' '].includes(event.key) || !event.target.matches('[data-chart-expand]')) return;
+  event.preventDefault();
+  openChart(event.target.closest('.chart-card'));
 });
 $('#chart-dialog-close').addEventListener('click', () => chartDialog.close());
 chartDialog.addEventListener('close', () => {
@@ -858,7 +868,7 @@ function svgChart({ title, caption, latestLabel, points, secondaryPoints = [], t
   const legendMarkup = secondaryPoints.length
     ? `<div class="chart-legend"><span class="legend-item"><span class="legend-swatch solid" aria-hidden="true"></span>${esc(primaryLegend || 'Principal')}</span><span class="legend-item"><span class="legend-swatch dashed" aria-hidden="true"></span>${esc(secondaryLegend || 'Secundário')}</span></div>`
     : '';
-  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}${chartExpandButton(title)}<svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<svg class="chart-svg" ${chartExpandAttributes(title)} viewBox="0 0 320 120"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${thresholdMarkup}<polygon class="chart-area" points="${areaCoords}" />${secondaryMarkup}<polyline class="chart-line" points="${lineCoords}" />${dotMarkup}<text class="chart-label" x="${left}" y="114">${esc(formatTick(minT))}</text><text class="chart-label" x="${left + width}" y="114" text-anchor="end">${esc(formatTick(maxT))}</text></svg>${legendMarkup}</figure>`;
 }
 
 function svgPercentileChart({ title, caption, latestLabel, metric, danger = false, helpKey = '', helpAlign = '', direction = '↓ menor é melhor' }) {
@@ -890,7 +900,7 @@ function svgPercentileChart({ title, caption, latestLabel, metric, danger = fals
     const y = (bottomY - barH).toFixed(1);
     return `<rect class="chart-bar" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" /><text class="chart-bar-val" x="${cx.toFixed(1)}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatCompactMs(b.value))}</text><text class="chart-label" x="${cx.toFixed(1)}" y="114" text-anchor="middle">${esc(b.label)}</text>`;
   }).join('');
-  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}${chartExpandButton(title)}<svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="${esc(`${title}. ${caption}`)}"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${rectsMarkup}</svg></figure>`;
+  return `<figure class="chart-card${danger ? ' chart-danger' : ''}">${headHtml}<svg class="chart-svg" ${chartExpandAttributes(title)} viewBox="0 0 320 120"><title>${esc(`${title}. ${caption}`)}</title>${gridMarkup}<line class="chart-axis" x1="${left}" y1="${bottomY}" x2="${left + width}" y2="${bottomY}" />${rectsMarkup}</svg></figure>`;
 }
 
 function svgTransferBarChart({ rxRate, txRate, rxTotal, txTotal }) {
@@ -906,7 +916,7 @@ function svgTransferBarChart({ rxRate, txRate, rxTotal, txTotal }) {
     const y = (bottomY - barH).toFixed(1);
     return `<rect class="${b.cls}" x="${b.cx - 28}" y="${y}" width="56" height="${barH.toFixed(1)}" rx="4" /><text class="chart-bar-val" x="${b.cx}" y="${(bottomY - barH - 5).toFixed(1)}" text-anchor="middle">${esc(formatBytesRate(b.rate))}</text><text class="chart-label" x="${b.cx}" y="114" text-anchor="middle">${esc(b.label)} (${esc(formatBytes(b.total))})</text>`;
   }).join('');
-  return `<figure class="chart-card"><figcaption class="chart-head"><div><strong class="chart-title-row">Taxa de Transferência${helpTip('chart_transfer')}</strong><span>Recebido vs. Enviado</span></div><div class="chart-right"><strong class="chart-value">${esc(formatBytesRate(rx + tx))}</strong><span class="chart-direction">⇄ tráfego de rede</span></div></figcaption>${chartExpandButton('Taxa de Transferência')}<svg class="chart-svg" role="img" viewBox="0 0 320 120" aria-label="Taxa de Transferência de Rede"><title>Taxa de Transferência de Rede</title><line class="chart-axis" x1="10" y1="${bottomY}" x2="310" y2="${bottomY}" />${markup}</svg></figure>`;
+  return `<figure class="chart-card"><figcaption class="chart-head"><div><strong class="chart-title-row">Taxa de Transferência${helpTip('chart_transfer')}</strong><span>Recebido vs. Enviado</span></div><div class="chart-right"><strong class="chart-value">${esc(formatBytesRate(rx + tx))}</strong><span class="chart-direction">⇄ tráfego de rede</span></div></figcaption><svg class="chart-svg" ${chartExpandAttributes('Taxa de Transferência')} viewBox="0 0 320 120"><title>Taxa de Transferência de Rede</title><line class="chart-axis" x1="10" y1="${bottomY}" x2="310" y2="${bottomY}" />${markup}</svg></figure>`;
 }
 
 const HTTP_PHASES = [

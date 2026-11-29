@@ -276,7 +276,7 @@
             <label class="wide check"><input type="checkbox" name="production"> Este é um ambiente de produção</label>
             <label class="wide">Elemento para clicar (seletor CSS opcional)<input name="selector" maxlength="300" placeholder="Ex.: #abrir-menu" aria-describedby="browser-selector-help browser-selector-error"><small id="browser-selector-help">Para tentar medir a resposta a um clique, informe o seletor CSS do elemento, por exemplo o identificador de um botão. O navegador clicará nele: escolha uma ação autorizada que permaneça na página e não altere dados indevidamente. Se não souber o seletor, deixe em branco; o INP pode aparecer como não medido. O seletor será salvo no histórico; não inclua segredos.</small><span id="browser-selector-error" class="error field-error"></span></label>
           </div>
-          <div id="browser-production-warning" class="notice danger" hidden><strong>Atenção: produção</strong><p>Digite PRODUÇÃO para confirmar a execução.</p><label>Confirmação<input name="productionConfirmation" autocomplete="off" aria-describedby="browser-confirmation-error"><span id="browser-confirmation-error" class="error field-error"></span></label></div>
+          <div id="browser-production-warning" class="notice danger" hidden><strong>Atenção: produção</strong><p>Para confirmar, digite producao. Acentos e letras maiúsculas são opcionais.</p><label>Confirmação<input name="productionConfirmation" autocomplete="off" aria-describedby="browser-confirmation-error"><span id="browser-confirmation-error" class="error field-error"></span></label></div>
           <div id="browser-error" class="error" role="alert"></div>
           <div class="actions"><button type="submit" class="button primary">Revisar teste de página</button></div>
           <section id="browser-preview" class="notice" hidden aria-live="polite"><h3>Prévia da execução</h3><div id="browser-preview-content"></div><div class="actions"><button type="button" id="browser-confirm" class="button primary">Iniciar teste de página</button></div></section>
@@ -386,7 +386,7 @@
 
           <div id="production-warning" class="notice danger" hidden>
             <strong>Atenção: produção</strong>
-            <p>Revise o destino e a carga. Digite PRODUÇÃO para confirmar a execução.</p>
+            <p>Revise o destino e a carga. Para confirmar, digite producao. Acentos e letras maiúsculas são opcionais.</p>
             <label>Confirmação<input name="productionConfirmation" autocomplete="off"></label>
           </div>
           <div id="form-error" class="error" role="alert"></div>
@@ -463,7 +463,7 @@
             </div>
             <div id="script-production-warning" class="notice danger" hidden>
               <strong>Atenção: produção</strong>
-              <p>Digite PRODUÇÃO para confirmar a execução.</p>
+              <p>Para confirmar, digite producao. Acentos e letras maiúsculas são opcionais.</p>
               <label>Confirmação<input name="productionConfirmation" autocomplete="off"></label>
             </div>
             <label class="check script-trust"><input name="trusted" type="checkbox" required> Revisei o script e confio em sua origem e comportamento.</label>

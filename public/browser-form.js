@@ -1,3 +1,5 @@
+import { isProductionConfirmed } from './production-confirmation.js';
+
 // A URL sem protocolo recebe HTTPS; protocolos explícitos continuam sujeitos à validação.
 export function normalizePageUrl(value) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -21,6 +23,6 @@ export function validatePageForm(input) {
   if (!environment) errors.environment = 'Informe o ambiente, por exemplo: homologação ou produção.';
   else if (environment.length > 80) errors.environment = 'O ambiente deve ter no máximo 80 caracteres.';
   if (selector.length > 300 || /[\x00-\x1f\x7f]/.test(selector)) errors.selector = 'Informe um seletor válido com até 300 caracteres, sem quebras de linha.';
-  if (input.production && input.productionConfirmation !== 'PRODUÇÃO') errors.productionConfirmation = 'Digite PRODUÇÃO para confirmar o teste em produção.';
+  if (input.production && !isProductionConfirmed(input.productionConfirmation)) errors.productionConfirmation = 'Digite producao para confirmar o teste em produção.';
   return { data: { url, environment, selector, production: Boolean(input.production), productionConfirmation: input.productionConfirmation || '' }, errors };
 }
