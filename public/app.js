@@ -1,5 +1,6 @@
 import { compareRuns, analyzeStability, metricsOf, overviewStats } from './comparison.js';
 import { guidedReport } from './guided-report.js';
+import { browserReport } from './browser-report.js';
 import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
@@ -102,13 +103,38 @@ $('#mobile-menu-toggle').addEventListener('click', event => {
 
 function setCreationMode(mode) {
   const script = mode === 'script';
-  form.hidden = script;
+  const browser = mode === 'browser';
+  form.hidden = script || browser;
+  $('#browser-form').hidden = !browser;
   $('#view-scripts').hidden = !script;
-  $('#mode-visual').setAttribute('aria-pressed', String(!script));
+  $('#mode-visual').setAttribute('aria-pressed', String(!script && !browser));
+  $('#mode-browser').setAttribute('aria-pressed', String(browser));
   $('#mode-script').setAttribute('aria-pressed', String(script));
 }
 $('#mode-visual').addEventListener('click', () => setCreationMode('visual'));
+$('#mode-browser').addEventListener('click', () => setCreationMode('browser'));
 $('#mode-script').addEventListener('click', () => { setCreationMode('script'); loadScripts(); });
+
+const browserForm = $('#browser-form');
+let pendingBrowser = null;
+browserForm.addEventListener('input', () => { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-production-warning').hidden = !browserForm.elements.production.checked; });
+browserForm.addEventListener('change', () => { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-production-warning').hidden = !browserForm.elements.production.checked; });
+browserForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(browserForm));
+  data.production = browserForm.elements.production.checked;
+  if (data.production && data.productionConfirmation !== 'PRODUÇÃO') { $('#browser-error').textContent = 'Digite PRODUÇÃO para confirmar.'; return; }
+  $('#browser-error').textContent = ''; pendingBrowser = data;
+  $('#browser-preview-content').innerHTML = `<p><strong>Página:</strong> ${esc(data.url)} · ${esc(data.environment)}${data.production ? ' · Produção' : ''}</p><p><strong>Interação:</strong> ${data.selector ? `clique em ${esc(data.selector)}` : 'nenhuma; INP pode não ser medido'}</p><p>O navegador poderá seguir redirecionamentos e carregar recursos de outros destinos.</p>`;
+  $('#browser-preview').hidden = false;
+});
+$('#browser-confirm').addEventListener('click', async event => {
+  if (!pendingBrowser) return;
+  const button = event.currentTarget; button.disabled = true;
+  try { running = await api('/api/browser/run', post(pendingBrowser)); selected = running; pendingBrowser = null; $('#browser-preview').hidden = true; navigate('execution'); await refresh(); }
+  catch (error) { $('#browser-error').textContent = error.message; }
+  finally { button.disabled = false; }
+});
 
 window.addEventListener('hashchange', () => {
   const target = viewFromHash();
@@ -501,6 +527,7 @@ function methodBadgeClass(method, isScript = false) {
 
 function formatRunTitle(run) {
   const c = run.config || {};
+  if (c.mode === 'browser') return `<span class="method-badge method-script">PÁGINA</span><span class="url-text">${esc(c.url || '')}</span>`;
   if (c.mode === 'script') {
     return `<span class="method-badge method-script">SCRIPT</span><span class="run-title-text">${esc(c.scriptName || 'Script k6')}</span><span class="url-text run-declared-url">destino declarado: ${esc(c.url || '')}</span>`;
   }
@@ -1339,6 +1366,7 @@ function loadDescription(config) {
 }
 
 function summary(run, { actions = true, collapsibleCharts = false } = {}) {
+  if (run.config?.mode === 'browser') return browserSummary(run, actions);
   const metrics = run.summary?.metrics || {};
   const duration = metrics.http_req_duration;
   const failed = metrics.http_req_failed;
@@ -1389,6 +1417,11 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   const durSub = avgDur != null ? `Méd ${formatMs(avgDur, 0)}${medDur != null ? ` · Mediana ${formatMs(medDur, 0)}` : ''}` : 'Percentil 95';
 
   return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${run.config.system ? `${esc(run.config.system)} · ` : ''}${esc(run.config.environment)}${run.config.testName ? ` · Teste: ${esc(run.config.testName)}` : ''}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${badgeClass}">${run.status === 'executando' ? '<span class="live-dot" aria-hidden="true"></span>' : ''}${esc(run.status)}</span></div>${renderProgress(run)}<div class="metrics six"><div class="metric"><span class="metric-label-row">Requisições${helpTip('req_count')}</span><strong>${Number(requests).toLocaleString('pt-BR')}</strong><span class="metric-sub">${esc(iterSub)}</span></div><div class="metric"><span class="metric-label-row">Vazão HTTP${helpTip('rps')}</span><strong>${Number(rps).toFixed(1)} req/s</strong><span class="metric-sub">${esc(rpsSub)}</span></div><div class="metric"><span class="metric-label-row">Latência p95${helpTip('p95')}</span><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong><span class="metric-sub">${esc(durSub)}</span></div><div class="metric"><span class="metric-label-row">Erros HTTP${helpTip('errors')}</span><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong><span class="metric-sub">${Number(failedCount).toLocaleString('pt-BR')} falha(s)</span></div><div class="metric"><span class="metric-label-row">Dados recebidos${helpTip('data_rx', { align: 'align-right' })}</span><strong>${esc(formatBytes(rxBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(rxRate))}</span></div><div class="metric"><span class="metric-label-row">Dados enviados${helpTip('data_tx', { align: 'align-right' })}</span><strong>${esc(formatBytes(txBytes))}</strong><span class="metric-sub">${esc(formatBytesRate(txRate))}</span></div></div>${visualDetails}<p class="detail-note">${run.config.mode === 'script' ? 'Carga e limites definidos pelo script. O destino informado é declarado e pode não corresponder às requisições.' : `Carga: ${esc(loadDescription(run.config))}${run.status === 'executando' ? ` · VUs atuais: ${esc(run.metrics.vus)}<br>O p95 ao vivo usa as últimas 10 mil amostras e pode diferir do resultado final do k6.` : `<br>Limites: p95 &lt; ${esc(run.config.p95)} ms — ${threshold(duration, `p(95)<${run.config.p95}`)} · erros ≤ ${esc(run.config.errorPct)}% — ${threshold(failed, `rate<=${run.config.errorPct / 100}`)}${!actions && run.k6Report ? ' · Relatório k6 disponível' : ''}`}`}</p>${reportActions}${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}`;
+}
+
+function browserSummary(run, actions = true) {
+  const cards = browserReport(run);
+  return `<div class="run-top"><div><h2 class="run-title">${formatRunTitle(run)}</h2><div class="run-meta">${esc(run.config.environment)}${run.config.production ? ' · Produção' : ''} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</div></div><span class="badge ${statusBadgeClass(run.status)}">${esc(run.status)}</span></div><section class="guided-report insights-box"><div class="insights-head"><strong>Core Web Vitals · teste de laboratório</strong></div><p>Uma visita em Chromium nesta máquina. As faixas são referências para orientar esta medição; a avaliação oficial considera o percentil 75 das experiências reais, separado por dispositivo. Não é um teste de carga.</p>${run.status === 'executando' ? '<p>Teste em andamento. As métricas são apresentadas ao final.</p>' : run.status !== 'concluído' ? '<p>Execução incompleta: não há resultado final confiável.</p>' : ''}<div class="guided-grid">${cards.map(card => `<article class="guided-card"><div class="guided-card-head"><h3>${esc(card.label)}</h3><span class="badge ${card.rating === 'Bom' ? 'ok' : card.rating === 'Ruim' ? 'bad' : card.rating === 'Precisa melhorar' ? 'warn' : 'neutral'}">${esc(card.rating)}</span></div><p class="guided-result">${card.value == null ? 'Não medido' : `${esc(new Intl.NumberFormat('pt-BR', { maximumFractionDigits: card.unit ? 1 : 3 }).format(card.value))}${card.unit ? ` ${card.unit}` : ''}`}</p><p>Referência: bom até ${esc(card.good)}${card.unit ? ` ${card.unit}` : ''}; ruim acima de ${esc(card.poor)}${card.unit ? ` ${card.unit}` : ''}.</p><p>${card.value == null && card.key === 'inp' ? 'O INP precisa de uma interação qualificável. Informe um seletor de ação autorizada e repita.' : card.value == null ? 'Esta métrica não foi disponibilizada pelo navegador nesta visita.' : `<strong>O que investigar:</strong> ${esc(card.action)}`}</p></article>`).join('')}</div><p class="hint">A página pode seguir redirecionamentos e carregar recursos de outros destinos. Esta visita usa as condições locais e não mede a experiência real dos usuários.</p><p><a href="https://web.dev/articles/vitals?hl=pt-br" target="_blank" rel="noopener noreferrer">Referências dos Core Web Vitals ↗</a></p></section>${run.message ? `<p class="error">${esc(run.message)}</p>` : ''}${actions ? `<div class="run-report-actions"><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button></div>` : ''}`;
 }
 
 function runSignature(run) {
@@ -1571,6 +1604,7 @@ function renderHistory() {
   }
   list.innerHTML = visible.map(run => {
     const picked = comparePick.includes(run.id);
+    if (run.config?.mode === 'browser') return `<article class="card history-item"><details class="history-disclosure" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary><span class="history-identity"><strong>${formatRunTitle(run)}</strong><span>${esc(run.config.environment)} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</span></span><span class="badge ${statusBadgeClass(run.status)}">${esc(run.status)}</span><span class="history-expand-label">Core Web Vitals · Detalhes</span></summary><div class="history-expanded">${browserSummary(run, false)}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Abrir execução</button><button type="button" class="button subtle danger-subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></div></details><div class="history-actions"><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button></div></article>`;
     const metrics = metricsOf(run);
     const p95 = metrics.p95 ?? run.metrics?.p95;
     const errors = metrics.errorPct ?? (run.metrics?.requests && Number.isFinite(run.metrics?.errors) ? run.metrics.errors / run.metrics.requests * 100 : null);
@@ -2076,7 +2110,7 @@ function updateComparisonOptions() {
   comparisonSignature = signature;
   for (const select of [baseSelect, currentSelect]) {
     const old = select.value;
-    select.innerHTML = '<option value="">Selecione uma execução</option>' + records.map(r => `<option value="${esc(r.id)}">${esc(comparisonLabel(r))}</option>`).join('');
+    select.innerHTML = '<option value="">Selecione uma execução</option>' + records.filter(r => r.config?.mode !== 'browser').map(r => `<option value="${esc(r.id)}">${esc(comparisonLabel(r))}</option>`).join('');
     if (records.some(r => r.id === old)) select.value = old;
   }
   renderComparison();
@@ -2307,6 +2341,15 @@ async function prepareTest(item) {
 }
 
 async function repeatRun(run) {
+  if (run.config?.mode === 'browser') {
+    browserForm.reset();
+    for (const key of ['url', 'environment', 'selector']) browserForm.elements[key].value = run.config[key] || '';
+    browserForm.elements.production.checked = Boolean(run.config.production);
+    $('#browser-production-warning').hidden = !run.config.production;
+    $('#browser-preview').hidden = true; pendingBrowser = null; $('#browser-error').textContent = '';
+    navigate('new'); setCreationMode('browser');
+    notify('Teste de página carregado para revisão.'); return;
+  }
   await loadSystems();
   const c = run.config || {};
   if (!savedTests.length && c.testId) { try { savedTests = await api('/api/tests'); } catch {} }

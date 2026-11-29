@@ -42,6 +42,14 @@ Token, valores dos parâmetros de consulta, valores dos cabeçalhos e corpo são
 
 Quando o k6 falha, o painel mostra orientações gerais com base no código de encerramento ou na falha de inicialização. Essas mensagens não incluem a saída do processo, que pode conter dados sensíveis; códigos não reconhecidos recebem uma orientação genérica.
 
+## Teste de página no navegador
+
+Em **Novo teste → Página no navegador**, informe a URL e o ambiente e revise antes de iniciar. O k6 precisa de um navegador Chromium compatível instalado; se não for encontrado automaticamente, inicie o painel com `K6_BROWSER_EXECUTABLE_PATH` apontando para o executável. O painel abre uma página em modo automatizado, aguarda o carregamento e observa a página por alguns segundos. É uma visita de laboratório nesta máquina, não um teste de carga nem uma medição de usuários reais.
+
+O relatório mostra LCP, CLS e uma estimativa de INP de uma interação quando ela for registrada pelo navegador. Para tentar medi-la, informe opcionalmente um seletor CSS: o navegador clicará nele, o que pode alterar dados ou navegar para outra página; escolha somente uma ação autorizada que permaneça na mesma página. Sem interação, INP normalmente não é medido. A estimativa usa eventos de interação registrados durante o clique, e pode não representar o INP de uma visita completa. Redirecionamentos e recursos da página podem acessar outros destinos; use páginas autorizadas. URLs e seletores são salvos no histórico: não inclua segredos neles. O teste não usa autenticação de navegador existente e não simula dispositivos ou rede móvel.
+
+As faixas de referência são da [documentação Web Vitals](https://web.dev/articles/vitals?hl=pt-br). A avaliação oficial considera o percentil 75 de experiências reais por dispositivo; uma visita isolada não comprova que o site atende esse critério. Métricas ausentes ou de testes interrompidos aparecem como não medidas. O relatório fica na execução e no histórico; a comparação de testes HTTP não inclui testes de página.
+
 ## Scripts k6
 
 Em **Novo teste**, escolha **Script k6** para escrever ou colar JavaScript, ou importar um arquivo `.js` independente de até 128 KB. Salve a versão do script, revise seu código, escolha o sistema e ambiente ou declare um destino avulso, informe variáveis e confirme que confia no script. Alterar o código exige salvar uma nova versão e revisar novamente. Revise a prévia antes de executar. Os scripts ficam em `output/scripts-k6/` e o histórico registra nome e SHA-256 do conteúdo executado. O script mantém suas próprias opções de carga, duração e limites; os gráficos mostram as métricas HTTP disponíveis.
