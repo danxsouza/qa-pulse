@@ -12,3 +12,15 @@ export function browserReport(run) {
     return { ...def, value, rating: value == null ? 'Não medido' : value <= def.good ? 'Bom' : value <= def.poor ? 'Precisa melhorar' : 'Ruim' };
   });
 }
+
+export function browserReportSummary(run, cards = browserReport(run)) {
+  if (!cards) return null;
+  if (run.status === 'executando') return { title: 'Teste em andamento', description: 'Aguarde o navegador terminar a visita para ver os resultados.' };
+  if (run.status !== 'concluído') return { title: 'Não foi possível concluir a avaliação', description: 'Os indicadores não foram classificados porque a execução não terminou normalmente.' };
+  const measured = cards.filter(card => card.value != null);
+  const attention = measured.filter(card => card.rating !== 'Bom');
+  const missing = cards.filter(card => card.value == null);
+  if (!measured.length) return { title: 'Sem métricas disponíveis', description: 'O teste terminou, mas o navegador não forneceu indicadores para esta visita.' };
+  const description = `${measured.length} de ${cards.length} indicadores medidos${attention.length ? ` · ${attention.length} ${attention.length === 1 ? 'precisa' : 'precisam'} de atenção` : ' · todos os medidos estão na faixa boa'}${missing.length ? ` · ${missing.length} não ${missing.length === 1 ? 'medido' : 'medidos'}` : ''}.`;
+  return { title: attention.length ? 'Há indicadores para investigar' : missing.length ? 'Resultados bons, avaliação incompleta' : 'Indicadores medidos na faixa boa', description };
+}

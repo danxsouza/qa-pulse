@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateBrowserTest, browserScript } from '../browser-test.mjs';
-import { browserReport } from '../public/browser-report.js';
+import { browserReport, browserReportSummary } from '../public/browser-report.js';
 import { recordPoint } from '../server.mjs';
 import { createServer } from '../server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -28,6 +28,16 @@ test('registra métricas reais e classifica faixas sem inventar INP', () => {
   assert.deepEqual(report.map(item => item.rating), ['Bom', 'Não medido', 'Ruim']);
   assert.equal(browserReport({ ...run, status: 'interrompido' })[0].value, null);
   assert.equal(browserReport({ config: {} }), null);
+});
+test('resumo distingue resultados parciais, indicadores ruins e teste incompleto', () => {
+  const run = { status: 'concluído', config: { mode: 'browser' }, browserVitals: { lcp: 380, cls: 0.04 } };
+  assert.equal(browserReportSummary(run).title, 'Resultados bons, avaliação incompleta');
+  assert.match(browserReportSummary(run).description, /2 de 3 indicadores medidos/);
+  assert.match(browserReportSummary(run).description, /1 não medido/);
+  assert.equal(browserReportSummary({ ...run, browserVitals: { ...run.browserVitals, lcp: 4001 } }).title, 'Há indicadores para investigar');
+  assert.equal(browserReportSummary({ ...run, browserVitals: {} }).title, 'Sem métricas disponíveis');
+  assert.equal(browserReportSummary({ ...run, status: 'interrompido' }).title, 'Não foi possível concluir a avaliação');
+  assert.equal(browserReportSummary({ ...run, status: 'executando' }).title, 'Teste em andamento');
 });
 
 const chrome = process.env.K6_BROWSER_EXECUTABLE_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
