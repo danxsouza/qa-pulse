@@ -328,6 +328,13 @@ function publicRun(run) {
   };
   return { ...data, statusCounts: data.statusCounts || {}, checks: data.checks || {}, metrics, series: buckets ? buildSeries(buckets) : (data.series || []) };
 }
+export function k6FailureMessage({ code, signal, spawnFailed = false }) {
+  if (spawnFailed) return 'Não foi possível iniciar o k6. Confira se ele está instalado e disponível no PATH e reinicie o painel.';
+  if (code === 104) return 'O k6 rejeitou a configuração. Revise as opções de carga e os limites do script antes de tentar novamente.';
+  if (code === 107) return 'O k6 não conseguiu carregar ou executar o script. Revise o código, as opções e os imports; arquivos auxiliares não são importados pelo painel.';
+  if (signal) return 'O processo k6 foi encerrado por um sinal externo. Verifique o ambiente local e tente novamente.';
+  return `O k6 encerrou com código ${Number.isInteger(code) ? code : 'desconhecido'}. Revise a configuração e o ambiente local antes de tentar novamente.`;
+}
 async function start(config, request, { source, variables, outputDir = output } = {}) {
   if (active || starting) throw new Error('Já existe uma execução em andamento.');
   starting = true;
@@ -357,13 +364,14 @@ async function start(config, request, { source, variables, outputDir = output } 
     let event; try { event = JSON.parse(line); } catch { return; }
     recordPoint(run, event);
   });
-  child.on('error', error => { run.message = error.message; });
+  let spawnFailed = false;
+  child.on('error', () => { spawnFailed = true; });
   child.on('close', async (code, signal) => {
     run.endedAt = new Date().toISOString();
     try { run.summary = JSON.parse(await readFile(summaryPath, 'utf8')); } catch { /* interrupted or unable to produce a summary */ }
     try { const info = await stat(reportPath); run.k6Report = info.size > 0; } catch { run.k6Report = false; }
     run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
-    run.message = run.message || (run.status === 'falhou' ? `k6 encerrou com código ${code ?? signal}. Verifique a configuração e o acesso ao destino.` : null);
+    run.message = run.status === 'falhou' ? k6FailureMessage({ code, signal, spawnFailed }) : null;
     try { await save(publicRun(run), outputDir); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
     const { unlink } = await import('node:fs/promises');
     await Promise.allSettled([unlink(scriptPath), unlink(summaryPath)]);

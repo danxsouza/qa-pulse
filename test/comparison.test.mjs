@@ -1,10 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareRuns, metricsOf, thresholdsOf, analyzeStability } from '../public/comparison.js';
+import { compareRuns, metricsOf, thresholdsOf, analyzeStability, overviewStats } from '../public/comparison.js';
 const run = (id, options = {}) => ({
   id, status: 'concluído', startedAt: '2026-11-27T10:00:00Z', endedAt: '2026-11-27T10:00:10Z',
   config: { system: 'Loja', environment: 'hml', url: 'https://example.test/', production: false, method: 'GET', vus: 5, duration: 10, ramp: 0, p95: 500, errorPct: 1 },
   summary: { metrics: { http_req_duration: { 'p(95)': 200, thresholds: { 'p(95)<500': false } }, http_reqs: { count: 100, rate: 10 }, http_req_failed: { rate: 0.01, thresholds: { 'rate<=0.01': false } } } }, ...options
+});
+test('visão geral separa falhas e usa somente limites avaliados e o p95 final mais recente', () => {
+  const partial = run('partial', { status: 'falhou', summary: null, metrics: { p95: 900 } });
+  const noLimits = run('no-limits', { summary: { metrics: { http_req_duration: { 'p(95)': 300 } } } });
+  const exceeded = run('exceeded', { status: 'limites excedidos', summary: { metrics: { http_req_duration: { 'p(95)': 250, thresholds: { 'p(95)<200': true } } } } });
+  const result = overviewStats([partial, noLimits, exceeded, run('passed')]);
+  assert.equal(result.failures, 1);
+  assert.equal(result.evaluated, 2);
+  assert.equal(result.passed, 1);
+  assert.equal(result.latest.id, 'no-limits');
+  assert.equal(result.p95, 300);
+  assert.equal(overviewStats([partial]).p95, null);
 });
 test('compara métricas finais, duração, diferenças e percentuais', () => {
   const a = run('a'); const b = run('b', { endedAt: '2026-11-27T10:00:15Z', summary: { metrics: { http_req_duration: { values: { 'p(95)': 250 } }, http_reqs: { values: { count: 120, rate: 12 } }, http_req_failed: { values: { rate: 0.03 } } } } });

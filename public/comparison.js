@@ -26,6 +26,17 @@ export function thresholdsOf(run) {
   }
   return result.sort((a, b) => `${a.metric}:${a.name}`.localeCompare(`${b.metric}:${b.name}`));
 }
+export function overviewStats(runs = []) {
+  const evaluated = runs.filter(run => {
+    if (!['concluído', 'limites excedidos'].includes(run.status)) return false;
+    const thresholds = thresholdsOf(run);
+    return thresholds?.length && thresholds.every(item => item.ok != null);
+  });
+  const passed = evaluated.filter(run => thresholdsOf(run).every(item => item.ok)).length;
+  const failures = runs.filter(run => run.status === 'falhou').length;
+  const latest = runs.find(run => ['concluído', 'limites excedidos'].includes(run.status) && metricsOf(run).p95 != null) ?? null;
+  return { evaluated: evaluated.length, passed, failures, latest, p95: latest ? metricsOf(latest).p95 : null };
+}
 export function compareRuns(base, current) {
   if (!base || !current || !base.id || !current.id || base.id === current.id) throw new Error('Selecione duas execuções diferentes.');
   const a = base.config || {}, b = current.config || {};

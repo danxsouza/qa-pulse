@@ -1,4 +1,4 @@
-import { compareRuns, analyzeStability, metricsOf } from './comparison.js';
+import { compareRuns, analyzeStability, metricsOf, overviewStats } from './comparison.js';
 import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
@@ -539,14 +539,14 @@ const HELP_CATALOG = {
   },
   ov_pass: {
     title: 'Aprovação nos limites',
-    what: 'Percentual de testes concluídos que respeitaram todos os limites configurados (latência e erro).',
-    how: 'Quanto mais perto de 100%, melhor a saúde do sistema testado.',
-    tip: 'Se cair abaixo de 100%, veja no Histórico qual execução estourou o limite de p95 ou taxa de erros.'
+    what: 'Percentual de execuções com limites avaliados que atenderam a todos eles.',
+    how: 'Reúne testes e limites diferentes. Falhas de execução são contadas separadamente.',
+    tip: 'Consulte o Histórico para analisar cada teste no seu contexto.'
   },
   ov_p95: {
-    title: 'Latência p95 recente',
-    what: 'Média do tempo de resposta (p95) das últimas execuções finalizadas.',
-    how: 'Valores menores indicam sistema mais rápido. O p95 mostra quanto 95% das requisições levaram no máximo.'
+    title: 'Último p95 final',
+    what: 'P95 da execução finalizada mais recente com resumo disponível.',
+    how: 'O valor pertence apenas à execução identificada abaixo. Compare testes com configurações semelhantes.'
   },
   ov_assets: {
     title: 'Ativos configurados',
@@ -1221,12 +1221,12 @@ function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }
     if (run.status === 'concluído') {
       const margin = p95 != null && p95Limit > 0 ? Math.round(((p95Limit - p95) / p95Limit) * 100) : null;
       const marginText = margin != null && margin > 0 ? ` (${margin}% abaixo do limite de ${p95Limit} ms)` : ` (limite de ${p95Limit} ms)`;
-      insights.push(`<strong>Resultado aprovado:</strong> o destino atendeu <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> (${Number(rps).toFixed(1)} req/s) com <b>${errors != null ? `${errors.toFixed(1)}%` : '0%'} de erros</b> e 95% das respostas em até <b>${formatMs(p95, 0)}</b>${marginText}.`);
+      insights.push(`<strong>Resultado aprovado:</strong> foram registradas <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> (${Number(rps).toFixed(1)} req/s), com <b>${errors != null ? `${errors.toFixed(1)}% de erros` : 'taxa de erros indisponível'}</b>${p95 != null ? ` e p95 de <b>${formatMs(p95, 0)}</b>${marginText}` : '; p95 indisponível'}.`);
     } else {
       const reasons = [];
       if (p95 != null && p95 >= p95Limit) reasons.push(`a latência p95 chegou a ${formatMs(p95, 0)} (acima da meta de ${p95Limit} ms)`);
       if (errors != null && errors > errLimit) reasons.push(`a taxa de erros ficou em ${errors.toFixed(1)}% (acima do máximo de ${errLimit}%)`);
-      insights.push(`<strong>Atenção aos limites:</strong> o teste terminou com status <b>${esc(run.status)}</b> após ${Number(requests).toLocaleString('pt-BR')} requisições${reasons.length ? ` porque ${reasons.join(' e ')}` : ''}.`);
+      insights.push(`<strong>${run.status === 'falhou' ? 'Falha na execução' : 'Atenção aos limites'}:</strong> o teste terminou com status <b>${esc(run.status)}</b> após ${Number(requests).toLocaleString('pt-BR')} requisições${run.status === 'limites excedidos' && reasons.length ? `; ${reasons.join(' e ')}` : ''}.`);
     }
   } else {
     insights.push(`<strong>Resumo do script:</strong> executou <b>${Number(requests).toLocaleString('pt-BR')} requisições</b> a ${Number(rps).toFixed(1)} req/s${p95 != null ? `, com p95 em ${formatMs(p95, 0)}` : ''} (status: ${esc(run.status)}).`);
@@ -1240,13 +1240,13 @@ function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
   };
   const waiting = avgOf('http_req_waiting', 'waitingAvg');
-  const blocked = avgOf('http_req_blocked', 'blockedAvg') ?? 0;
-  const connecting = avgOf('http_req_connecting', 'connectingAvg') ?? 0;
-  const tls = avgOf('http_req_tls_handshaking', 'tlsAvg') ?? 0;
-  const sending = avgOf('http_req_sending', 'sendingAvg') ?? 0;
-  const receiving = avgOf('http_req_receiving', 'receivingAvg') ?? 0;
+  const blocked = avgOf('http_req_blocked', 'blockedAvg');
+  const connecting = avgOf('http_req_connecting', 'connectingAvg');
+  const tls = avgOf('http_req_tls_handshaking', 'tlsAvg');
+  const sending = avgOf('http_req_sending', 'sendingAvg');
+  const receiving = avgOf('http_req_receiving', 'receivingAvg');
 
-  if (waiting != null) {
+  if ([waiting, blocked, connecting, tls, sending, receiving].every(value => value != null)) {
     const network = blocked + connecting + tls;
     const transfer = sending + receiving;
     const total = waiting + network + transfer;
@@ -1254,11 +1254,11 @@ function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }
       const waitShare = Math.round((waiting / total) * 100);
       const netShare = Math.round((network / total) * 100);
       if (waitShare >= 60) {
-        insights.push(`<strong>Onde o tempo foi gasto:</strong> <b>${waitShare}%</b> do tempo (${formatMs(waiting)}) foi aguardando o processamento do servidor (<em>Espera / TTFB</em>); rede/TLS e download juntos levaram apenas ${formatMs(network + transfer)}.`);
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> <b>${waitShare}%</b> do tempo medido (${formatMs(waiting)}) foi de espera pela resposta (<em>TTFB</em>); conexão e transferência somaram ${formatMs(network + transfer)}. A espera pode envolver servidor e rede; a métrica não identifica a causa.`);
       } else if (netShare >= 35) {
-        insights.push(`<strong>Onde o tempo foi gasto:</strong> a abertura de conexão e TLS consumiu <b>${netShare}%</b> do tempo médio (${formatMs(network)}), enquanto o servidor levou ${formatMs(waiting)}.`);
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> espera por conexão, conexão e TLS somaram <b>${netShare}%</b> do tempo medido (${formatMs(network)}); a espera pela resposta foi ${formatMs(waiting)}. Essas métricas não identificam a causa da demora.`);
       } else {
-        insights.push(`<strong>Onde o tempo foi gasto:</strong> servidor (TTFB) levou ${formatMs(waiting)}, rede/TLS ${formatMs(network)} e transferência de dados ${formatMs(transfer)}.`);
+        insights.push(`<strong>Onde o tempo foi gasto:</strong> espera pela resposta (TTFB): ${formatMs(waiting)}; conexão e TLS: ${formatMs(network)}; transferência: ${formatMs(transfer)}. As métricas não identificam a causa da demora.`);
       }
     }
   }
@@ -1266,7 +1266,7 @@ function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }
   // 3. Consistência (Mediana vs p95 vs Máximo)
   if (medDur != null && p95 != null) {
     const spikeNote = maxDur != null && maxDur > p95 * 2
-      ? `, com um pico pontual de <b>${formatMs(maxDur, 0)}</b> (comum ao abrir a primeira conexão HTTPS)`
+      ? `, com um pico pontual de <b>${formatMs(maxDur, 0)}</b>`
       : '';
     if (p95 <= Math.max(medDur * 1.35, medDur + 15)) {
       insights.push(`<strong>Estabilidade das respostas:</strong> comportamento muito consistente — metade das chamadas terminou em <b>${formatMs(medDur, 0)}</b> e 95% ficaram até <b>${formatMs(p95, 0)}</b>${spikeNote}.`);
@@ -1335,7 +1335,7 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
   const avgDur = metricVal(duration, 'avg');
   const medDur = metricVal(duration, 'med');
   const finalRate = metricVal(failed, 'rate') ?? metricVal(failed, 'value');
-  const errors = finalRate != null ? finalRate * 100 : requests ? (run.metrics.errors / requests) * 100 : null;
+  const errors = finalRate != null ? finalRate * 100 : requests && Number.isFinite(run.metrics.errors) ? (run.metrics.errors / requests) * 100 : null;
   const failedCount = metricVal(failed, 'passes') ?? run.metrics.errors ?? 0;
   const rxBytes = metricVal(metrics.data_received, 'count') ?? run.metrics.dataReceived;
   const rxRate = metricVal(metrics.data_received, 'rate') ?? run.metrics.rxRate;
@@ -1444,28 +1444,22 @@ function updateOverviewDashboard() {
     ? `Última: ${new Date(records[0].startedAt).toLocaleString('pt-BR')}`
     : 'Nenhuma execução';
 
-  const evaluated = records.filter(r => ['concluído', 'limites excedidos', 'falhou'].includes(r.status));
-  const passed = evaluated.filter(r => r.status === 'concluído').length;
-  if (!evaluated.length) {
+  const stats = overviewStats(records);
+  if (!stats.evaluated) {
     $('#kpi-pass-rate').textContent = '—';
-    $('#kpi-pass-detail').textContent = 'Sem execuções finalizadas';
+    $('#kpi-pass-detail').textContent = `Sem limites avaliados · ${stats.failures} falha(s) de execução`;
   } else {
-    const rate = (passed / evaluated.length) * 100;
+    const rate = (stats.passed / stats.evaluated) * 100;
     $('#kpi-pass-rate').textContent = `${rate.toFixed(0)}%`;
-    $('#kpi-pass-detail').textContent = `${passed} de ${evaluated.length} dentro dos limites`;
+    $('#kpi-pass-detail').textContent = `${stats.passed} de ${stats.evaluated} dentro dos limites · ${stats.failures} falha(s) de execução`;
   }
 
-  const recentP95 = records
-    .slice(0, 10)
-    .map(r => metricsOf(r).p95 ?? (typeof r.metrics?.p95 === 'number' ? r.metrics.p95 : null))
-    .filter(v => v != null && Number.isFinite(v));
-  if (!recentP95.length) {
+  if (stats.p95 == null) {
     $('#kpi-avg-p95').textContent = '—';
-    $('#kpi-p95-detail').textContent = 'Aguardando amostras de latência';
+    $('#kpi-p95-detail').textContent = 'Sem resultado final de latência';
   } else {
-    const avg = recentP95.reduce((sum, val) => sum + val, 0) / recentP95.length;
-    $('#kpi-avg-p95').textContent = `${avg.toFixed(0)} ms`;
-    $('#kpi-p95-detail').textContent = `Média das últimas ${recentP95.length} execução(ões)`;
+    $('#kpi-avg-p95').textContent = `${stats.p95.toFixed(0)} ms`;
+    $('#kpi-p95-detail').textContent = `${stats.latest.config?.testName || stats.latest.config?.system || stats.latest.config?.environment || 'Teste avulso'} · ${new Date(stats.latest.startedAt).toLocaleString('pt-BR')}`;
   }
 
   const totalAssets = savedTests.length + systems.length + scriptFiles.length;
