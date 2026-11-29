@@ -1,4 +1,5 @@
 import { compareRuns, analyzeStability, metricsOf, overviewStats } from './comparison.js';
+import { guidedReport } from './guided-report.js';
 import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
@@ -1213,6 +1214,13 @@ function renderSummaryTab(run) {
   </div>`;
 }
 
+function renderGuidedReport(run) {
+  const report = guidedReport(run);
+  if (!report) return '';
+  const cls = report.verdict === 'Precisa de atenção' ? 'warn' : report.verdict === 'Metas avaliadas atendidas' ? 'ok' : '';
+  return `<section class="guided-report insights-box ${cls}" aria-label="Relatório orientado"><div class="insights-head"><strong>Relatório orientado</strong><span>Metas registradas nesta execução</span></div><p class="guided-verdict"><strong>${esc(report.verdict)}</strong></p>${report.limitations.length ? `<ul class="guided-limitations">${report.limitations.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : ''}<p class="hint">As sugestões ajudam a investigar e não identificam a causa por si só.</p><div class="guided-grid">${report.cards.map(card => `<article class="guided-card"><div class="guided-card-head"><h3>${esc(card.title)}</h3><span class="badge ${card.state === 'acima da meta' || card.state === 'atenção' ? 'warn' : card.state === 'dentro da meta' || card.state === 'sem falhas' ? 'ok' : 'neutral'}">${esc(card.state)}</span></div><p class="guided-result">${esc(card.result)}</p><p>${esc(card.explanation)}</p><p><strong>Próximo passo:</strong> ${esc(card.action)}</p></article>`).join('')}</div></section>`;
+}
+
 function renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }) {
   const metrics = run.summary?.metrics || {};
   const series = Array.isArray(run.series) ? run.series : [];
@@ -1358,7 +1366,7 @@ function summary(run, { actions = true, collapsibleCharts = false } = {}) {
     : '';
 
   const currentTab = activeRunTab.get(run.id) || 'overview';
-  const insightsHtml = renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors });
+  const insightsHtml = run.config.mode === 'script' ? renderPlainLanguageInsights(run, { requests, rps, p95, medDur, errors }) : renderGuidedReport(run);
   const overviewHtml = `${renderOverviewCharts(run)}${renderDiagnostics(run)}`;
   const timingsHtml = renderTimingsTab(run);
   const summaryTabHtml = renderSummaryTab(run);
