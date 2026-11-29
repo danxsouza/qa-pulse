@@ -896,6 +896,8 @@ textarea[name="jsonBody"] {
   font-size: 13px;
   font-weight: 500;
 }
+.field-error:empty { display: none; }
+.field-error:not(:empty) { display: block; margin-top: 4px; }
 
 .stack {
   display: grid;

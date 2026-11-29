@@ -1,6 +1,7 @@
 import { compareRuns, analyzeStability, metricsOf, overviewStats } from './comparison.js';
 import { guidedReport } from './guided-report.js';
 import { browserReport } from './browser-report.js';
+import { normalizePageUrl, validatePageForm } from './browser-form.js';
 import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
@@ -117,13 +118,34 @@ $('#mode-script').addEventListener('click', () => { setCreationMode('script'); l
 
 const browserForm = $('#browser-form');
 let pendingBrowser = null;
-browserForm.addEventListener('input', () => { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-production-warning').hidden = !browserForm.elements.production.checked; });
-browserForm.addEventListener('change', () => { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-production-warning').hidden = !browserForm.elements.production.checked; });
+const browserFieldErrors = { url: '#browser-url-error', environment: '#browser-environment-error', selector: '#browser-selector-error', productionConfirmation: '#browser-confirmation-error' };
+function clearBrowserError(name) {
+  if (!browserFieldErrors[name]) return;
+  $(browserFieldErrors[name]).textContent = '';
+  browserForm.elements[name].removeAttribute('aria-invalid');
+}
+function invalidateBrowserPreview(event) {
+  pendingBrowser = null; $('#browser-preview').hidden = true;
+  $('#browser-production-warning').hidden = !browserForm.elements.production.checked;
+  clearBrowserError(event.target.name);
+  if (event.target.name === 'production') clearBrowserError('productionConfirmation');
+  $('#browser-error').textContent = '';
+}
+browserForm.addEventListener('input', invalidateBrowserPreview);
+browserForm.addEventListener('change', invalidateBrowserPreview);
+browserForm.elements.url.addEventListener('blur', () => { browserForm.elements.url.value = normalizePageUrl(browserForm.elements.url.value); });
 browserForm.addEventListener('submit', event => {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(browserForm));
-  data.production = browserForm.elements.production.checked;
-  if (data.production && data.productionConfirmation !== 'PRODUÇÃO') { $('#browser-error').textContent = 'Digite PRODUÇÃO para confirmar.'; return; }
+  const values = Object.fromEntries(new FormData(browserForm));
+  values.production = browserForm.elements.production.checked;
+  const { data, errors } = validatePageForm(values);
+  browserForm.elements.url.value = data.url;
+  for (const name of Object.keys(browserFieldErrors)) {
+    clearBrowserError(name);
+    if (errors[name]) { $(browserFieldErrors[name]).textContent = errors[name]; browserForm.elements[name].setAttribute('aria-invalid', 'true'); }
+  }
+  const firstInvalid = Object.keys(browserFieldErrors).find(name => errors[name]);
+  if (firstInvalid) { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-error').textContent = 'Revise os campos destacados antes de continuar.'; browserForm.elements[firstInvalid].focus(); return; }
   $('#browser-error').textContent = ''; pendingBrowser = data;
   $('#browser-preview-content').innerHTML = `<p><strong>Página:</strong> ${esc(data.url)} · ${esc(data.environment)}${data.production ? ' · Produção' : ''}</p><p><strong>Interação:</strong> ${data.selector ? `clique em ${esc(data.selector)}` : 'nenhuma; INP pode não ser medido'}</p><p>O navegador poderá seguir redirecionamentos e carregar recursos de outros destinos.</p>`;
   $('#browser-preview').hidden = false;
@@ -2350,6 +2372,7 @@ async function prepareTest(item) {
 async function repeatRun(run) {
   if (run.config?.mode === 'browser') {
     browserForm.reset();
+    for (const name of Object.keys(browserFieldErrors)) clearBrowserError(name);
     for (const key of ['url', 'environment', 'selector']) browserForm.elements[key].value = run.config[key] || '';
     browserForm.elements.production.checked = Boolean(run.config.production);
     $('#browser-production-warning').hidden = !run.config.production;
