@@ -16,6 +16,8 @@ Configure um endpoint HTTP, o ambiente, o perfil de carga e os limites; opcional
 
 Quando o teste gera dados suficientes para o exportador do k6, um relatório HTML completo também fica disponível em `output/execucoes/<id>.k6.html` com botões para abrir ou baixar diretamente pelo painel.
 
+Na visão geral, a aprovação considera somente execuções com resultados de limites disponíveis; falhas de execução são contadas separadamente. O p95 exibido pertence à execução finalizada identificada no cartão, e não é uma média entre testes diferentes. Para analisar tendências de um teste, use o filtro do histórico e confira as diferenças de configuração na comparação.
+
 Os resultados ficam em `output/execucoes/`, fora do Git. O painel aceita uma execução por vez. O formulário HTTP aceita parâmetros de consulta apenas em memória; scripts importados podem construir URLs conforme seu próprio código. Evite incluir dados sensíveis no caminho da URL: o destino e os resultados são armazenados localmente. Para produção, marque a opção e confirme digitando PRODUÇÃO; só execute carga em destinos autorizados. A identificação de produção depende da informação fornecida pelo usuário.
 
 ## Verificação
@@ -35,6 +37,8 @@ Para importar do QA Agent, selecione a pasta do projeto (ou informe o caminho ab
 Em **Novo teste**, configure opcionalmente um token Bearer, parâmetros de consulta (Query Params), cabeçalhos personalizados e corpo JSON para POST, PUT e PATCH. Revise a prévia antes de iniciar: os valores de parâmetros, cabeçalhos, token e conteúdo do corpo ficam ocultos. Para JSON, o painel adiciona `Content-Type: application/json` se não informado. `Authorization` é reservado ao campo Bearer. Redirecionamentos automáticos estão desativados.
 
 Token, valores dos parâmetros de consulta, valores dos cabeçalhos e corpo são mantidos em memória e enviados ao processo k6 por sua variável de ambiente; eles não são salvos no script temporário nem no histórico do QA Pulse e são apagados do formulário após o início. Outros processos com acesso às variáveis de ambiente do processo k6 podem ter acesso aos valores: use uma conta de sistema protegida. O painel não exibe a saída de erro detalhada do k6 para evitar vazamentos. A URL base, o método e o resultado continuam salvos no histórico; não coloque segredos na URL.
+
+Quando o k6 falha, o painel mostra orientações gerais com base no código de encerramento ou na falha de inicialização. Essas mensagens não incluem a saída do processo, que pode conter dados sensíveis; códigos não reconhecidos recebem uma orientação genérica.
 
 ## Scripts k6
 
