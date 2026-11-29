@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { createCatalog, previewAgent, resolveTarget, cleanUrl } from './catalog.mjs';
 import { createScripts, validateVariables } from './scripts-k6.mjs';
 import { createTestCatalog } from './saved-tests.mjs';
+import { validateBrowserTest, browserScript } from './browser-test.mjs';
 import { dirname } from 'node:path';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -16,7 +17,7 @@ const catalog = createCatalog(join(root, 'output', 'sistemas.json'));
 const port = Number(process.env.PORT || 4317);
 let active = null;
 let starting = false;
-const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/browser-report.js': ['browser-report.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
 
 export function validate(input) {
   let url;
@@ -160,6 +161,8 @@ export function recordPoint(run, event) {
   if (event?.type !== 'Point') return;
   const value = event.data?.value;
   if (!Number.isFinite(value)) return;
+  const browserMetric = { browser_web_vital_lcp: 'lcp', browser_web_vital_inp: 'inp', pulse_browser_interaction_inp: 'inp', browser_web_vital_cls: 'cls' }[event.metric];
+  if (run.config?.mode === 'browser' && browserMetric) { (run.browserVitals ||= {})[browserMetric] = value; return; }
   if (event.metric === 'checks') {
     const name = String(event.data?.tags?.check || 'verificação');
     if (!run.checks) run.checks = Object.create(null);
@@ -353,6 +356,7 @@ async function start(config, request, { source, variables, outputDir = output } 
     env: {
       ...(source === undefined ? process.env : { PATH: process.env.PATH || '', ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }),
       ...(source === undefined ? { QA_PULSE_REQUEST: JSON.stringify(request) } : variables),
+      ...(config.mode === 'browser' && process.env.K6_BROWSER_EXECUTABLE_PATH ? { K6_BROWSER_EXECUTABLE_PATH: process.env.K6_BROWSER_EXECUTABLE_PATH } : {}),
       K6_WEB_DASHBOARD: 'true',
       K6_WEB_DASHBOARD_PORT: '-1',
       K6_WEB_DASHBOARD_PERIOD: '1s',
@@ -371,7 +375,7 @@ async function start(config, request, { source, variables, outputDir = output } 
     try { run.summary = JSON.parse(await readFile(summaryPath, 'utf8')); } catch { /* interrupted or unable to produce a summary */ }
     try { const info = await stat(reportPath); run.k6Report = info.size > 0; } catch { run.k6Report = false; }
     run.status = run.stopRequested ? 'interrompido' : code === 0 ? 'concluído' : code === 99 ? 'limites excedidos' : 'falhou';
-    run.message = run.status === 'falhou' ? k6FailureMessage({ code, signal, spawnFailed }) : null;
+    run.message = run.status === 'falhou' ? (config.mode === 'browser' && !spawnFailed ? 'O teste de página falhou. Confira se o Chromium está instalado e acessível, se a página abre e se o seletor identifica uma ação na mesma página. Consulte a documentação para configurar o navegador.' : k6FailureMessage({ code, signal, spawnFailed })) : null;
     try { await save(publicRun(run), outputDir); } catch (error) { console.error('Erro ao salvar execução:', error.message); }
     const { unlink } = await import('node:fs/promises');
     await Promise.allSettled([unlink(scriptPath), unlink(summaryPath)]);
@@ -583,6 +587,11 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       }
       if (req.method === 'POST' && path === '/api/scripts/to-http') return reply(res, 200, visualFromScript((await body(req, 270000)).source));
       if (req.method === 'POST' && path === '/api/run') { const input = await body(req); const config = { ...validate(input.systemId ? resolveTarget(await catalog.read(), input) : input), ...await linkedTest(input, 'http') }; const request = validateRequest(input, config.method); return reply(res, 201, await start(config, request, { outputDir })); }
+      if (req.method === 'POST' && path === '/api/browser/run') {
+        const input = await body(req);
+        const config = validateBrowserTest(input);
+        return reply(res, 201, await start(config, null, { source: browserScript(), variables: { PULSE_PAGE_URL: config.url, PULSE_PAGE_SELECTOR: config.selector || '' }, outputDir }));
+      }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
     } catch (error) { return reply(res, 400, { error: error.message }); }

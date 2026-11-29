@@ -263,10 +263,24 @@
           <div>
             <div class="eyebrow">CONFIGURAÇÃO</div>
             <h1>Novo teste</h1>
-            <p>Configure um teste HTTP ou crie um fluxo completo em JavaScript para o k6.</p>
+            <p>Configure uma requisição HTTP, avalie uma página no navegador ou execute um script k6.</p>
           </div>
         </div>
-        <div class="mode-switch" role="group" aria-label="Modo de criação do teste"><button type="button" class="button subtle" id="mode-visual" aria-pressed="true">Visual</button><button type="button" class="button subtle" id="mode-script" aria-pressed="false">Script k6</button></div>
+        <div class="mode-switch" role="group" aria-label="Modo de criação do teste"><button type="button" class="button subtle" id="mode-visual" aria-pressed="true">Visual HTTP</button><button type="button" class="button subtle" id="mode-browser" aria-pressed="false">Página no navegador</button><button type="button" class="button subtle" id="mode-script" aria-pressed="false">Script k6</button></div>
+        <form id="browser-form" class="card form-card" hidden>
+          <h2>Teste de página no navegador</h2>
+          <p>Uma visita automatizada em Chromium mede a experiência nesta máquina. É um teste de laboratório, sem simulação de carga ou de usuários reais.</p>
+          <div class="grid">
+            <label class="wide">URL da página<input type="url" name="url" required placeholder="https://exemplo.com"><small>Informe uma URL HTTP(S) sem credenciais, parâmetros ou fragmentos. Redirecionamentos e recursos da página podem acessar outros destinos.</small></label>
+            <label>Ambiente<input name="environment" required maxlength="80" placeholder="Ex.: homologação"></label>
+            <label class="wide check"><input type="checkbox" name="production"> Este é um ambiente de produção</label>
+            <label class="wide">Seletor CSS para interação (opcional)<input name="selector" maxlength="300" placeholder="Ex.: #abrir-menu"><small>O navegador clicará no elemento escolhido para tentar medir o INP. Escolha uma ação autorizada que permaneça na página; o clique pode alterar dados. Sem interação, o INP pode não ser medido. O seletor será salvo no histórico; não inclua segredos.</small></label>
+          </div>
+          <div id="browser-production-warning" class="notice danger" hidden><strong>Atenção: produção</strong><p>Digite PRODUÇÃO para confirmar a execução.</p><label>Confirmação<input name="productionConfirmation" autocomplete="off"></label></div>
+          <div id="browser-error" class="error" role="alert"></div>
+          <div class="actions"><button type="submit" class="button primary">Revisar teste de página</button></div>
+          <section id="browser-preview" class="notice" hidden aria-live="polite"><h3>Prévia da execução</h3><div id="browser-preview-content"></div><div class="actions"><button type="button" id="browser-confirm" class="button primary">Iniciar teste de página</button></div></section>
+        </form>
         <form id="form">
           <p class="form-guide">1. Escolha o destino <span aria-hidden="true">→</span> 2. Defina a carga e os limites <span aria-hidden="true">→</span> 3. Revise antes de executar</p>
           <div class="card form-card">
