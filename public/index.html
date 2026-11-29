@@ -269,12 +269,12 @@
         <div class="mode-switch" role="group" aria-label="Modo de criação do teste"><button type="button" class="button subtle" id="mode-visual" aria-pressed="true">Visual HTTP</button><button type="button" class="button subtle" id="mode-browser" aria-pressed="false">Página no navegador</button><button type="button" class="button subtle" id="mode-script" aria-pressed="false">Script k6</button></div>
         <form id="browser-form" class="card form-card" hidden>
           <h2>Teste de página no navegador</h2>
-          <p>Uma visita automatizada em Chromium mede a experiência nesta máquina. É um teste de laboratório, sem simulação de carga ou de usuários reais.</p>
+          <p>O navegador abrirá a página uma vez para avaliar o carregamento e a estabilidade visual. O relatório explicará cada resultado. Esta é uma visita de laboratório nesta máquina, sem simulação de carga ou de usuários reais.</p>
           <div class="grid">
             <label class="wide">URL da página<input type="url" name="url" required placeholder="https://exemplo.com"><small>Informe uma URL HTTP(S) sem credenciais, parâmetros ou fragmentos. Redirecionamentos e recursos da página podem acessar outros destinos.</small></label>
             <label>Ambiente<input name="environment" required maxlength="80" placeholder="Ex.: homologação"></label>
             <label class="wide check"><input type="checkbox" name="production"> Este é um ambiente de produção</label>
-            <label class="wide">Seletor CSS para interação (opcional)<input name="selector" maxlength="300" placeholder="Ex.: #abrir-menu"><small>O navegador clicará no elemento escolhido para tentar medir o INP. Escolha uma ação autorizada que permaneça na página; o clique pode alterar dados. Sem interação, o INP pode não ser medido. O seletor será salvo no histórico; não inclua segredos.</small></label>
+            <label class="wide">Elemento para clicar (seletor CSS opcional)<input name="selector" maxlength="300" placeholder="Ex.: #abrir-menu"><small>Para tentar medir a resposta a um clique, informe o seletor CSS do elemento, por exemplo o identificador de um botão. O navegador clicará nele: escolha uma ação autorizada que permaneça na página e não altere dados indevidamente. Se não souber o seletor, deixe em branco; o INP pode aparecer como não medido. O seletor será salvo no histórico; não inclua segredos.</small></label>
           </div>
           <div id="browser-production-warning" class="notice danger" hidden><strong>Atenção: produção</strong><p>Digite PRODUÇÃO para confirmar a execução.</p><label>Confirmação<input name="productionConfirmation" autocomplete="off"></label></div>
           <div id="browser-error" class="error" role="alert"></div>
