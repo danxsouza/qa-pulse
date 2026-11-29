@@ -16,7 +16,8 @@
       </span>
       <span>QA <strong>PULSE</strong><small>PERFORMANCE &amp; CARGA</small></span>
     </div>
-    <nav aria-label="Navegação principal">
+    <button type="button" id="mobile-menu-toggle" class="button subtle mobile-menu-toggle" aria-expanded="false" aria-controls="main-navigation">Menu de navegação</button>
+    <nav id="main-navigation" aria-label="Navegação principal">
       <div class="nav-label">OPERAÇÃO</div>
       <button type="button" class="nav active" data-view="overview" aria-current="page">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
@@ -137,15 +138,6 @@
           </article>
         </div>
 
-        <div class="section-head">
-          <div>
-            <h2>Última execução</h2>
-            <p>Um resumo do teste mais recente nesta máquina.</p>
-          </div>
-          <button type="button" class="link-button" data-go="history">Ver histórico →</button>
-        </div>
-        <div id="latest" class="card empty">Nenhuma execução ainda. Crie seu primeiro teste para começar.</div>
-
         <div id="overview-quick-tests-section" hidden>
           <div class="section-head">
             <div>
@@ -156,6 +148,15 @@
           </div>
           <div id="overview-quick-tests" class="quick-grid"></div>
         </div>
+
+        <div class="section-head">
+          <div>
+            <h2>Última execução</h2>
+            <p>Um resumo do teste mais recente nesta máquina.</p>
+          </div>
+          <button type="button" class="link-button" data-go="history">Ver histórico →</button>
+        </div>
+        <div id="latest" class="card empty">Nenhuma execução ainda. Crie seu primeiro teste para começar.</div>
 
         <div id="overview-onboarding">
           <div class="section-head">
@@ -267,6 +268,7 @@
         </div>
         <div class="mode-switch" role="group" aria-label="Modo de criação do teste"><button type="button" class="button subtle" id="mode-visual" aria-pressed="true">Visual</button><button type="button" class="button subtle" id="mode-script" aria-pressed="false">Script k6</button></div>
         <form id="form">
+          <p class="form-guide">1. Escolha o destino <span aria-hidden="true">→</span> 2. Defina a carga e os limites <span aria-hidden="true">→</span> 3. Revise antes de executar</p>
           <div class="card form-card">
             <h2>Destino</h2>
             <p>Use apenas destinos para os quais você tem autorização de teste.</p>
@@ -285,8 +287,8 @@
             </div>
           </div>
 
-          <div class="card form-card">
-            <h2>Requisição HTTP</h2>
+          <details class="card form-card advanced-request" id="advanced-request">
+            <summary><span>Requisição HTTP avançada</span><small>Opcional · token, parâmetros, cabeçalhos e corpo</small></summary>
             <p>Valores de cabeçalhos, parâmetros, token e corpo ficam somente em memória durante a execução.</p>
             <div class="grid">
               <div class="wide field-block">
@@ -325,7 +327,7 @@
               </div>
             </div>
             <p class="detail-note">Redirecionamentos HTTP automáticos estão desativados para esta execução.</p>
-          </div>
+          </details>
 
           <div class="card form-card">
             <h2>Perfil de carga</h2>
@@ -339,8 +341,9 @@
               <button type="button" class="button subtle preset-btn" data-preset="estresse" aria-pressed="false">Estresse (50 VUs · 60s)</button>
               <button type="button" class="button subtle preset-btn" data-preset="pico" aria-pressed="false">Pico (100 VUs · 30s)</button>
             </div>
+            <p class="hint preset-explanation">Smoke: verificação rápida · Carga padrão: uso moderado · Estresse: carga maior e mais longa · Pico: aumento rápido de usuários. Escolha conforme o ambiente autorizado.</p>
             <div class="grid three">
-              <label>Usuários virtuais<input name="vus" type="number" value="5" min="1" max="200" required><small>Entre 1 e 200 VUs.</small></label>
+              <label>Usuários virtuais<input name="vus" type="number" value="5" min="1" max="200" required><small>VUs simulam usuários simultâneos. Entre 1 e 200.</small></label>
               <label>Duração (segundos)<input name="duration" type="number" value="30" min="1" max="3600" required></label>
               <label>Rampa de subida (segundos)<input name="ramp" type="number" value="5" min="0" max="600" required></label>
             </div>
@@ -358,6 +361,7 @@
           <div class="card form-card">
             <h2>Limites e verificações</h2>
             <p>O k6 avalia os limites e verificações ao final da execução.</p>
+            <p class="hint">O p95 indica o tempo máximo de 95% das requisições. Os valores iniciais são sugestões: ajuste-os às metas do sistema.</p>
             <div class="grid">
               <label>Latência p95 menor que (ms)<input name="p95" type="number" value="500" min="1" max="60000" required></label>
               <label>Taxa de erros máxima (%)<input name="errorPct" type="number" value="1" min="0" max="100" step="0.1" required></label>

@@ -74,6 +74,7 @@ function navigate(view, { updateHash = true } = {}) {
   if (view === 'scripts') { view = 'new'; setCreationMode('script'); }
   else if (view === 'new') setCreationMode('visual');
   current = view;
+  $('#mobile-menu-toggle').setAttribute('aria-expanded', 'false');
   document.querySelectorAll('.view').forEach(el => { el.hidden = el.id !== `view-${view}`; });
   document.querySelectorAll('.nav').forEach(el => {
     const active = el.dataset.view === view;
@@ -92,6 +93,11 @@ function navigate(view, { updateHash = true } = {}) {
   if (view === 'new') loadScripts();
   if (view === 'compare') updateComparisonOptions();
 }
+
+$('#mobile-menu-toggle').addEventListener('click', event => {
+  const button = event.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+});
 
 function setCreationMode(mode) {
   const script = mode === 'script';
@@ -400,6 +406,9 @@ form.addEventListener('submit', event => {
   $('#request-preview-content').innerHTML = `<dl class="preview-list"><div><dt>Destino</dt><dd>${esc(data.method)} ${esc(destination)}</dd></div><div><dt>Ambiente</dt><dd>${system ? `${esc(system.name)} · ` : ''}${esc(env?.name || data.environment)}${(env?.production ?? data.production) ? ' · Produção' : ''}</dd></div><div><dt>Carga</dt><dd>${load}</dd></div><div><dt>Limites</dt><dd>p95 &lt; ${esc(data.p95)} ms · erros ≤ ${esc(data.errorPct)}%${checksSummary.length ? ` · verificações: ${esc(checksSummary.join(', '))}` : ''}</dd></div><div><dt>Autenticação</dt><dd>${data.token ? 'Bearer configurado · valor oculto' : 'Sem token Bearer'}</dd></div><div><dt>Parâmetros de consulta</dt><dd>${queryNames.length ? `${queryNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Cabeçalhos</dt><dd>${headerNames.length ? `${headerNames.map(esc).join(', ')} · valores ocultos` : 'Nenhum'}</dd></div><div><dt>Corpo</dt><dd>${data.jsonBody?.trim() ? 'JSON configurado · conteúdo oculto' : 'Sem corpo'}</dd></div></dl>`;
   previewBox.hidden = false; previewBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 });
+form.addEventListener('invalid', event => {
+  if ($('#advanced-request').contains(event.target)) $('#advanced-request').open = true;
+}, true);
 
 async function generateScript() {
   const data = Object.fromEntries(new FormData(form));
@@ -1554,7 +1563,10 @@ function renderHistory() {
   }
   list.innerHTML = visible.map(run => {
     const picked = comparePick.includes(run.id);
-    return `<article class="card run-card history-item">${summary(run, { actions: false, collapsibleCharts: true })}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Ver detalhes</button><button type="button" class="button subtle" data-pick-compare="${esc(run.id)}" aria-pressed="${picked ? 'true' : 'false'}">${picked ? '✓ Selecionada' : 'Comparar'}</button><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Relatório k6 ↗</a>` : ''}<button type="button" class="button subtle danger-subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></article>`;
+    const metrics = metricsOf(run);
+    const p95 = metrics.p95 ?? run.metrics?.p95;
+    const errors = metrics.errorPct ?? (run.metrics?.requests && Number.isFinite(run.metrics?.errors) ? run.metrics.errors / run.metrics.requests * 100 : null);
+    return `<article class="card history-item"><details class="history-disclosure" data-run-details="${esc(run.id)}"${expandedHistoryIds.has(run.id) ? ' open' : ''}><summary><span class="history-identity"><strong>${formatRunTitle(run)}</strong><span>${esc(run.config?.system || run.config?.environment || 'Teste avulso')} · ${esc(new Date(run.startedAt).toLocaleString('pt-BR'))}</span></span><span class="badge ${statusBadgeClass(run.status)}">${esc(run.status)}</span><span class="history-compact-metric"><small>p95</small><strong>${p95 == null ? '—' : `${Number(p95).toFixed(0)} ms`}</strong></span><span class="history-compact-metric"><small>Erros HTTP</small><strong>${errors == null ? '—' : `${Number(errors).toFixed(1)}%`}</strong></span><span class="history-expand-label">Detalhes</span></summary><div class="history-expanded">${summary(run, { actions: false })}<div class="history-actions"><button type="button" class="button subtle" data-open-run="${esc(run.id)}">Abrir execução</button>${run.k6Report ? `<a class="button subtle link-btn" href="/api/runs/${esc(run.id)}/k6-report" target="_blank" rel="noopener">Relatório k6 ↗</a>` : ''}<button type="button" class="button subtle danger-subtle" data-delete-run="${esc(run.id)}">Excluir</button></div></div></details><div class="history-actions"><button type="button" class="button subtle" data-pick-compare="${esc(run.id)}" aria-pressed="${picked ? 'true' : 'false'}">${picked ? '✓ Selecionada' : 'Comparar'}</button><button type="button" class="button subtle" data-repeat-run="${esc(run.id)}">↻ Ajustar e repetir</button></div></article>`;
   }).join('');
 
   list.querySelectorAll('[data-run-details]').forEach(details => details.addEventListener('toggle', () => {
@@ -1958,6 +1970,7 @@ $('#script-to-visual').addEventListener('click', async () => {
     form.elements.token.value = data.token; form.elements.jsonBody.value = data.jsonBody;
     for (const entry of queryParams) { addQueryRow(entry.name); $('#query-fields .query-row:last-child .query-value').value = entry.value; }
     for (const entry of headers) { addHeaderRow(entry.name); $('#header-fields .header-row:last-child .header-value').value = entry.value; }
+    $('#advanced-request').open = Boolean(data.token || data.jsonBody || queryParams.length || headers.length);
     restoreLoadProfile(profile);
     loadedHttpTest = null; updateTestContext('http'); invalidatePreview();
     setCreationMode('visual');
@@ -2251,7 +2264,7 @@ function applyRememberedHttpKeys(config) {
   if (config.queryParamNames?.length) reminders.push('valores dos parâmetros de consulta');
   if (config.headerNames?.length) reminders.push('valores dos cabeçalhos');
   if (config.usesJsonBody) reminders.push('corpo JSON');
-  if (reminders.length) contextMessage('http', `Preencha novamente: ${reminders.join(', ')}.`);
+  if (reminders.length) { $('#advanced-request').open = true; contextMessage('http', `Preencha novamente: ${reminders.join(', ')}.`); }
 }
 
 async function prepareTest(item) {
@@ -2259,7 +2272,7 @@ async function prepareTest(item) {
   const config = item.settings;
   if (config.systemId && !systems.find(s => s.id === config.systemId)?.environments.some(e => e.id === config.environmentId)) { notify('O sistema ou ambiente salvo não está disponível. Atualize o cadastro antes de preparar o teste.', true); return; }
   if (item.kind === 'http') {
-    form.reset(); setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+    form.reset(); $('#advanced-request').open = false; setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
     systemSelect.value = config.systemId || ''; updateRunEnvironment();
     if (config.systemId) { environmentSelect.value = config.environmentId; updateBase(); form.elements.path.value = config.path || ''; updateRunEnvironment(); }
     else { form.elements.url.value = config.url; form.elements.environment.value = config.environment; form.elements.production.checked = config.production; updateProduction(); }
@@ -2306,7 +2319,7 @@ async function repeatRun(run) {
     notify('Script carregado para ajuste e nova execução.');
     return;
   }
-  form.reset(); setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
+  form.reset(); $('#advanced-request').open = false; setTokenVisibility(false); $('#query-fields').replaceChildren(); $('#header-fields').replaceChildren(); invalidatePreview();
   const matchedEnv = c.systemId ? systems.find(s => s.id === c.systemId)?.environments.find(e => e.id === c.environmentId) : null;
   systemSelect.value = matchedEnv ? c.systemId : ''; updateRunEnvironment();
   if (matchedEnv) {
