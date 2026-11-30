@@ -1,14 +1,18 @@
-import { cleanUrl } from './catalog.mjs';
 import { isProductionConfirmed } from './public/production-confirmation.js';
 
 export function validateBrowserTest(input) {
-  const url = cleanUrl(input.url);
+  let parsed;
+  try { parsed = new URL(input.url); } catch { throw new Error('Informe uma URL HTTP ou HTTPS válida.'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.hash) throw new Error('Use uma URL HTTP ou HTTPS sem credenciais ou fragmentos.');
+  const hasQuery = Boolean(parsed.search);
+  parsed.search = '';
+  const url = parsed.href;
   const environment = typeof input.environment === 'string' ? input.environment.trim() : '';
   if (!environment || environment.length > 80 || typeof input.production !== 'boolean') throw new Error('Informe o ambiente e sua classificação.');
   if (input.production && !isProductionConfirmed(input.productionConfirmation)) throw new Error('Digite producao para confirmar a execução em produção.');
   const selector = typeof input.selector === 'string' ? input.selector.trim() : '';
   if (selector.length > 300 || /[\x00-\x1f\x7f]/.test(selector)) throw new Error('Seletor de interação inválido.');
-  return { mode: 'browser', method: 'BROWSER', url, environment, production: input.production, ...(selector ? { selector } : {}) };
+  return { mode: 'browser', method: 'BROWSER', url, environment, production: input.production, ...(hasQuery ? { hasQuery: true } : {}), ...(selector ? { selector } : {}) };
 }
 
 export function browserScript() {

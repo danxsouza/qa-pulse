@@ -140,6 +140,7 @@ browserForm.addEventListener('submit', event => {
   const values = Object.fromEntries(new FormData(browserForm));
   values.production = browserForm.elements.production.checked;
   const { data, errors } = validatePageForm(values);
+  if (!errors.url && browserForm.dataset.requiresQuery && !new URL(data.url).search && new URL(data.url).href === browserForm.dataset.requiresQuery) errors.url = 'Esta execução usava parâmetros que não foram salvos. Informe novamente a URL com os parâmetros para repeti-la.';
   browserForm.elements.url.value = data.url;
   for (const name of Object.keys(browserFieldErrors)) {
     clearBrowserError(name);
@@ -148,13 +149,16 @@ browserForm.addEventListener('submit', event => {
   const firstInvalid = Object.keys(browserFieldErrors).find(name => errors[name]);
   if (firstInvalid) { pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-error').textContent = 'Revise os campos destacados antes de continuar.'; browserForm.elements[firstInvalid].focus(); return; }
   $('#browser-error').textContent = ''; pendingBrowser = data;
-  $('#browser-preview-content').innerHTML = `<p><strong>Página:</strong> ${esc(data.url)} · ${esc(data.environment)}${data.production ? ' · Produção' : ''}</p><p><strong>Interação:</strong> ${data.selector ? `clique em ${esc(data.selector)}` : 'nenhuma; INP pode não ser medido'}</p><p>O navegador poderá seguir redirecionamentos e carregar recursos de outros destinos.</p>`;
+  const destination = new URL(data.url);
+  const hasQuery = Boolean(destination.search);
+  destination.search = '';
+  $('#browser-preview-content').innerHTML = `<p><strong>Página:</strong> ${esc(destination.href)} · ${esc(data.environment)}${data.production ? ' · Produção' : ''}</p><p><strong>Parâmetros:</strong> ${hasQuery ? 'incluídos na visita · valores ocultos e não salvos no histórico' : 'nenhum'}</p><p><strong>Interação:</strong> ${data.selector ? `clique em ${esc(data.selector)}` : 'nenhuma; INP pode não ser medido'}</p><p>O navegador poderá seguir redirecionamentos e carregar recursos de outros destinos.</p>`;
   $('#browser-preview').hidden = false;
 });
 $('#browser-confirm').addEventListener('click', async event => {
   if (!pendingBrowser) return;
   const button = event.currentTarget; button.disabled = true;
-  try { running = await api('/api/browser/run', post(pendingBrowser)); selected = running; pendingBrowser = null; $('#browser-preview').hidden = true; navigate('execution'); await refresh(); }
+  try { running = await api('/api/browser/run', post(pendingBrowser)); selected = running; browserForm.elements.url.value = running.config.url; delete browserForm.dataset.requiresQuery; pendingBrowser = null; $('#browser-preview').hidden = true; $('#browser-preview-content').replaceChildren(); navigate('execution'); await refresh(); }
   catch (error) { $('#browser-error').textContent = error.message; }
   finally { button.disabled = false; }
 });
@@ -586,7 +590,7 @@ function methodBadgeClass(method, isScript = false) {
 
 function formatRunTitle(run) {
   const c = run.config || {};
-  if (c.mode === 'browser') return `<span class="method-badge method-script">PÁGINA</span><span class="url-text">${esc(c.url || '')}</span>`;
+  if (c.mode === 'browser') return `<span class="method-badge method-script">PÁGINA</span><span class="url-text">${esc(c.url || '')}</span>${c.hasQuery ? '<span class="hint">Parâmetros informados · não salvos</span>' : ''}`;
   if (c.mode === 'script') {
     return `<span class="method-badge method-script">SCRIPT</span><span class="run-title-text">${esc(c.scriptName || 'Script k6')}</span><span class="url-text run-declared-url">destino declarado: ${esc(c.url || '')}</span>`;
   }
@@ -2429,11 +2433,12 @@ async function repeatRun(run) {
     browserForm.reset();
     for (const name of Object.keys(browserFieldErrors)) clearBrowserError(name);
     for (const key of ['url', 'environment', 'selector']) browserForm.elements[key].value = run.config[key] || '';
+    if (run.config.hasQuery) browserForm.dataset.requiresQuery = run.config.url; else delete browserForm.dataset.requiresQuery;
     browserForm.elements.production.checked = Boolean(run.config.production);
     $('#browser-production-warning').hidden = !run.config.production;
     $('#browser-preview').hidden = true; pendingBrowser = null; $('#browser-error').textContent = '';
     navigate('new'); setCreationMode('browser');
-    notify('Teste de página carregado para revisão.'); return;
+    notify(run.config.hasQuery ? 'Informe novamente os parâmetros na URL: eles não foram salvos no histórico.' : 'Teste de página carregado para revisão.'); return;
   }
   await loadSystems();
   const c = run.config || {};

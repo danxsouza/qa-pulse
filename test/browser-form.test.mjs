@@ -14,8 +14,9 @@ test('retorna erros em português para campos obrigatórios, URL inválida e pro
   assert.match(missing.errors.url, /Informe o endereço/);
   assert.match(missing.errors.environment, /Informe o ambiente/);
   assert.match(missing.errors.productionConfirmation, /Digite producao/);
-  for (const url of ['ftp://exemplo.com', 'https://user:pass@exemplo.com', 'https://exemplo.com/?token=1', 'https://exemplo.com/#trecho', 'https://']) {
+  for (const url of ['ftp://exemplo.com', 'https://user:pass@exemplo.com', 'https://exemplo.com/#trecho', 'https://']) {
     assert.ok(validatePageForm({ url, environment: 'teste' }).errors.url, url);
   }
   assert.deepEqual(validatePageForm({ url: 'http://localhost:4317', environment: 'teste', production: true, productionConfirmation: 'PRODUÇÃO' }).errors, {});
+  assert.deepEqual(validatePageForm({ url: 'https://exemplo.com/?q=teste&pagina=2', environment: 'teste' }).errors, {});
 });

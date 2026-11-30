@@ -352,16 +352,14 @@ async function start(config, request, { source, variables, outputDir = output } 
   await writeFile(scriptPath, source ?? scriptFor(config), { mode: 0o600 });
   const run = { id, config, status: 'executando', startedAt: new Date().toISOString(), endedAt: null, metrics: { requests: 0, errors: 0, vus: 0, vusMax: 0, iterations: 0, dataReceived: 0, dataSent: 0, p95: null, rps: 0 }, statusCounts: Object.create(null), checks: Object.create(null), summary: null, message: null, k6Report: false, samples: [], buckets: new Map() };
   active = run;
-  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', '--summary-export', summaryPath, scriptPath], {
+  const privateBrowserQuery = config.mode === 'browser' && config.hasQuery;
+  const child = spawn('k6', ['run', '--quiet', '--out', 'json=-', ...(!privateBrowserQuery ? ['--summary-export', summaryPath] : []), scriptPath], {
     stdio: ['ignore', 'pipe', 'ignore'],
     env: {
       ...(source === undefined ? process.env : { PATH: process.env.PATH || '', ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }),
       ...(source === undefined ? { QA_PULSE_REQUEST: JSON.stringify(request) } : variables),
       ...(config.mode === 'browser' && process.env.K6_BROWSER_EXECUTABLE_PATH ? { K6_BROWSER_EXECUTABLE_PATH: process.env.K6_BROWSER_EXECUTABLE_PATH } : {}),
-      K6_WEB_DASHBOARD: 'true',
-      K6_WEB_DASHBOARD_PORT: '-1',
-      K6_WEB_DASHBOARD_PERIOD: '1s',
-      K6_WEB_DASHBOARD_EXPORT: reportPath
+      ...(!privateBrowserQuery ? { K6_WEB_DASHBOARD: 'true', K6_WEB_DASHBOARD_PORT: '-1', K6_WEB_DASHBOARD_PERIOD: '1s', K6_WEB_DASHBOARD_EXPORT: reportPath } : {})
     }
   });
   run.child = child;
@@ -591,7 +589,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
       if (req.method === 'POST' && path === '/api/browser/run') {
         const input = await body(req);
         const config = validateBrowserTest(input);
-        return reply(res, 201, await start(config, null, { source: browserScript(), variables: { PULSE_PAGE_URL: config.url, PULSE_PAGE_SELECTOR: config.selector || '' }, outputDir }));
+        return reply(res, 201, await start(config, null, { source: browserScript(), variables: { PULSE_PAGE_URL: new URL(input.url).href, PULSE_PAGE_SELECTOR: config.selector || '' }, outputDir }));
       }
       if (req.method === 'POST' && path === '/api/stop') { if (!active) return reply(res, 409, { error: 'Não há execução em andamento.' }); active.stopRequested = true; active.child.kill('SIGINT'); return reply(res, 200, { ok: true }); }
       return reply(res, 404, { error: 'Não encontrado.' });
