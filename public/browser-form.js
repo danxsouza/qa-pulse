@@ -17,7 +17,7 @@ export function validatePageForm(input) {
     try {
       const parsed = new URL(url);
       if (!['http:', 'https:'].includes(parsed.protocol)) errors.url = 'Use um endereço que comece com http:// ou https://.';
-      else if (parsed.username || parsed.password || parsed.search || parsed.hash) errors.url = 'A URL não pode conter credenciais, parâmetros de consulta ou fragmentos.';
+      else if (parsed.username || parsed.password || parsed.hash) errors.url = 'A URL não pode conter credenciais ou fragmentos.';
     } catch { errors.url = 'Informe um endereço válido, por exemplo: https://exemplo.com.'; }
   }
   if (!environment) errors.environment = 'Informe o ambiente, por exemplo: homologação ou produção.';
