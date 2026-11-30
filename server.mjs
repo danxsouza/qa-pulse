@@ -18,7 +18,7 @@ const catalog = createCatalog(join(root, 'output', 'sistemas.json'));
 const port = Number(process.env.PORT || 4317);
 let active = null;
 let starting = false;
-const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/browser-report.js': ['browser-report.js', 'text/javascript; charset=utf-8'], '/browser-form.js': ['browser-form.js', 'text/javascript; charset=utf-8'], '/production-confirmation.js': ['production-confirmation.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const types = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'], '/guided-report.js': ['guided-report.js', 'text/javascript; charset=utf-8'], '/browser-report.js': ['browser-report.js', 'text/javascript; charset=utf-8'], '/browser-form.js': ['browser-form.js', 'text/javascript; charset=utf-8'], '/query-import.js': ['query-import.js', 'text/javascript; charset=utf-8'], '/production-confirmation.js': ['production-confirmation.js', 'text/javascript; charset=utf-8'], '/highlight.js': ['highlight.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
 
 export function validate(input) {
   let url;
@@ -439,7 +439,7 @@ export async function selectFolder(platform = process.platform, runner = runFold
   }
   throw new Error('Seletor de pastas indisponível neste ambiente. Informe o caminho manualmente.');
 }
-function cleanKeyNames(items, pattern, errorMessage, { isReserved = () => false, caseInsensitive = true } = {}) {
+function cleanKeyNames(items, pattern, errorMessage, { isReserved = () => false, caseInsensitive = true, allowDuplicates = false } = {}) {
   if (items == null) return [];
   if (!Array.isArray(items) || items.length > 20) throw new Error(errorMessage);
   const seen = new Set(), result = [];
@@ -449,7 +449,7 @@ function cleanKeyNames(items, pattern, errorMessage, { isReserved = () => false,
     if (!name) continue;
     if (!pattern.test(name) || isReserved(name)) throw new Error(errorMessage);
     const key = caseInsensitive ? name.toLowerCase() : name;
-    if (seen.has(key)) continue;
+    if (!allowDuplicates && seen.has(key)) continue;
     seen.add(key);
     result.push(name);
   }
@@ -529,7 +529,7 @@ export function createServer({ pickFolder = selectFolder, outputDir = output } =
         let settings;
         if (input.kind === 'http') {
           const config = validate({ ...resolved, productionConfirmation: 'PRODUÇÃO' });
-          const queryParamNames = cleanKeyNames(source.queryParamNames, /^[A-Za-z0-9_.-]{1,100}$/, 'Nome de parâmetro de consulta inválido.', { caseInsensitive: false });
+          const queryParamNames = cleanKeyNames(source.queryParamNames, /^[A-Za-z0-9_.-]{1,100}$/, 'Nome de parâmetro de consulta inválido.', { caseInsensitive: false, allowDuplicates: true });
           const forbiddenHeaders = new Set(['authorization', 'host', 'content-length', 'transfer-encoding', 'connection']);
           const headerNames = cleanKeyNames(source.headerNames, /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/, 'Nome de cabeçalho inválido, reservado ou duplicado.', { isReserved: n => forbiddenHeaders.has(n.toLowerCase()) });
           const usesBearer = Boolean(source.usesBearer);
