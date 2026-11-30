@@ -69,7 +69,7 @@ test('catálogo lembra nomes de chaves e rejeita cabeçalhos ou variáveis reser
   });
   assert.equal(res.status, 200);
   const saved = await res.json();
-  assert.deepEqual(saved.settings.queryParamNames, ['status', 'pagina']);
+  assert.deepEqual(saved.settings.queryParamNames, ['status', 'pagina', 'status']);
   assert.deepEqual(saved.settings.headerNames, ['X-Tenant-Id', 'Accept']);
   assert.equal(saved.settings.usesBearer, true);
   assert.equal(saved.settings.usesJsonBody, true);

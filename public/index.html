@@ -290,15 +290,17 @@
               <label>Sistema<select id="run-system" name="systemId"><option value="">URL avulsa</option></select></label>
               <label id="run-environment-label" hidden>Ambiente cadastrado<select id="run-environment" name="environmentId"></select></label>
               <label id="run-route-label" class="wide" hidden>Rota mapeada do QA Agent<select id="run-route"><option value="">Digitar caminho manualmente</option></select></label>
-              <label id="run-path-label" class="wide" hidden>Caminho do endpoint<input name="path" placeholder="Ex.: api/produtos"><small>O caminho é acrescentado à URL base do ambiente, sem parâmetros de consulta.</small></label>
+              <label id="run-path-label" class="wide" hidden>Caminho do endpoint<input name="path" placeholder="Ex.: api/produtos"><small>O caminho é acrescentado à URL base. Parâmetros após ? são separados automaticamente.</small></label>
               <div id="selected-base" class="wide hint" hidden></div>
               <label>Método<select name="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
               <div id="manual-fields" class="wide grid">
-                <label class="wide">URL do endpoint<input name="url" type="url" placeholder="https://exemplo.com/api" required><small>Sem credenciais, parâmetros de consulta ou fragmentos.</small></label>
+                <label class="wide">URL do endpoint<input name="url" type="url" placeholder="https://exemplo.com/api" required><small>Você pode colar a URL com parâmetros; eles serão separados automaticamente. Não inclua credenciais ou fragmentos.</small></label>
                 <label>Ambiente<input name="environment" placeholder="Ex.: homologação" maxlength="80" required></label>
                 <label class="wide check"><input type="checkbox" name="production"> Este é um ambiente de produção</label>
               </div>
             </div>
+            <p id="query-import-status" class="hint" role="status" aria-live="polite" hidden></p>
+            <div id="query-import-error" class="error" role="alert"></div>
           </div>
 
           <details class="card form-card advanced-request" id="advanced-request">

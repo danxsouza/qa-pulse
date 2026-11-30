@@ -2,6 +2,7 @@ import { compareRuns, analyzeStability, metricsOf, overviewStats } from './compa
 import { guidedReport } from './guided-report.js';
 import { browserReport, browserReportSummary } from './browser-report.js';
 import { normalizePageUrl, validatePageForm } from './browser-form.js';
+import { splitQueryInput } from './query-import.js';
 import { highlightJavaScript } from './highlight.js';
 
 const $ = selector => document.querySelector(selector);
@@ -385,7 +386,7 @@ $('#format-json-btn').addEventListener('click', () => {
   }
 });
 
-function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage, initialName = '', defaultType = 'password', valueRequired = true, onChange = invalidatePreview, errorTarget = '#form-error' }) {
+function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceholder, patternAttr = '', valueClass, maxLen, limitMessage, initialName = '', initialValue = '', defaultType = 'password', valueRequired = true, onChange = invalidatePreview, errorTarget = '#form-error' }) {
   if (container.children.length >= 20) { $(errorTarget).textContent = limitMessage; return; }
   const uid = `kv-val-${++fieldUid}`;
   const row = document.createElement('div');
@@ -393,6 +394,7 @@ function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceho
   const isVisible = defaultType === 'text';
   row.innerHTML = `<label>${nameLabel}<input class="${nameClass}" maxlength="100" ${patternAttr} required placeholder="${namePlaceholder}" value="${esc(initialName)}"></label><div class="field-block"><label for="${uid}">Valor</label><div class="input-action-wrap"><input id="${uid}" class="${valueClass}" type="${defaultType}" maxlength="${maxLen}" autocomplete="off" ${valueRequired ? 'required' : ''}><button type="button" class="button subtle icon-toggle toggle-secret-btn" aria-label="Mostrar ou ocultar valor" aria-pressed="${isVisible ? 'true' : 'false'}">${isVisible ? 'Ocultar' : 'Mostrar'}</button></div></div><button type="button" class="button subtle remove-row-btn">Remover</button>`;
   const valInput = row.querySelector(`.${valueClass}`);
+  valInput.value = initialValue;
   const toggleBtn = row.querySelector('.toggle-secret-btn');
   toggleBtn.addEventListener('click', () => {
     const show = valInput.type === 'password';
@@ -405,16 +407,18 @@ function addKeyValueRow(container, { rowClass, nameLabel, nameClass, namePlaceho
   onChange();
 }
 
-const addQueryRow = (initialName = '') => addKeyValueRow($('#query-fields'), {
+const addQueryRow = (initialName = '', { initialValue = '', allowEmpty = false } = {}) => addKeyValueRow($('#query-fields'), {
   rowClass: 'query-row',
   nameLabel: 'Nome do parâmetro',
   nameClass: 'query-name',
   namePlaceholder: 'Ex.: status',
-  patternAttr: 'pattern="[A-Za-z0-9_.-]{1,100}"',
+  patternAttr: 'pattern="[A-Za-z0-9_.\\-]{1,100}"',
   valueClass: 'query-value',
   maxLen: 2048,
   limitMessage: 'O limite é de 20 parâmetros de consulta.',
   initialName,
+  initialValue,
+  valueRequired: !allowEmpty,
   defaultType: 'text'
 });
 
@@ -433,8 +437,40 @@ const addHeaderRow = (initialName = '') => addKeyValueRow($('#header-fields'), {
 $('#add-query').addEventListener('click', () => addQueryRow());
 $('#add-header').addEventListener('click', () => addHeaderRow());
 
+function separateQuery(field) {
+  try {
+    const result = splitQueryInput(field.value, { existingCount: $('#query-fields').children.length, relative: field === form.elements.path });
+    if (!result) return true;
+    field.value = result.base;
+    for (const entry of result.entries) addQueryRow(entry.name, { initialValue: entry.value, allowEmpty: true });
+    $('#advanced-request').open = true;
+    $('#query-import-error').textContent = '';
+    field.removeAttribute('aria-invalid');
+    $('#query-import-status').textContent = `${result.entries.length} parâmetro(s) separado(s) e adicionado(s) à requisição. Os valores não serão salvos no histórico.`;
+    $('#query-import-status').hidden = false;
+    invalidatePreview();
+    return true;
+  } catch (error) {
+    $('#query-import-status').hidden = true;
+    $('#query-import-error').textContent = error.message;
+    field.setAttribute('aria-invalid', 'true');
+    return false;
+  }
+}
+function separateCurrentQuery() { return separateQuery(systemSelect.value ? form.elements.path : form.elements.url); }
+for (const field of [form.elements.url, form.elements.path]) {
+  field.addEventListener('input', () => { field.removeAttribute('aria-invalid'); $('#query-import-error').textContent = ''; $('#query-import-status').hidden = true; });
+  field.addEventListener('blur', () => separateQuery(field));
+  field.addEventListener('paste', () => setTimeout(() => separateQuery(field), 0));
+}
+form.addEventListener('reset', () => {
+  $('#query-import-error').textContent = ''; $('#query-import-status').hidden = true;
+  for (const field of [form.elements.url, form.elements.path]) field.removeAttribute('aria-invalid');
+});
+
 form.addEventListener('submit', event => {
   event.preventDefault(); $('#form-error').textContent = '';
+  if (!separateCurrentQuery()) return;
   const data = Object.fromEntries(new FormData(form));
   if ($('#load-mode').value === 'stages') data.stages = readStages();
   data.production = form.elements.production.checked;
@@ -460,6 +496,7 @@ form.addEventListener('invalid', event => {
 }, true);
 
 async function generateScript() {
+  if (!separateCurrentQuery()) throw new Error('Revise a URL e os parâmetros destacados acima.');
   const data = Object.fromEntries(new FormData(form));
   if ($('#load-mode').value === 'stages') data.stages = readStages();
   data.production = form.elements.production.checked;
@@ -2253,6 +2290,7 @@ function testSettings(formElement, kind) {
 }
 
 async function saveTest(kind) {
+  if (kind === 'http' && !separateCurrentQuery()) return;
   if (kind === 'script' && (!currentScript || hasUnsavedScript())) {
     $('#script-error').textContent = 'Salve a versão atual do script antes de salvar o teste no catálogo.';
     return;
